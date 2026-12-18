@@ -516,3 +516,20 @@ th.sortable.sort-desc::after {
   color: var(--amber);
   margin-left: 4px;
 }
+.empty-db-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+  font-size: 13px;
+}
+.empty-db-actions {
+  display: flex;
+  gap: 8px;
+}

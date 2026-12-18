@@ -120,6 +120,21 @@ function getISTToday() {
   return ist.toISOString().slice(0, 10);
 }
 
+function isMarketOpenIST() {
+  const ist = new Date(Date.now() + 330 * 60 * 1000);
+  const day = ist.getUTCDay(); // 0=Sun, 6=Sat
+  if (day === 0 || day === 6) return false;
+  const hhmm = ist.getUTCHours() * 100 + ist.getUTCMinutes();
+  return hhmm >= 915 && hhmm < 1530;
+}
+
+function hasTodayLiveCandles(todayIST) {
+  const row = db.db
+    .prepare("SELECT 1 AS ok FROM candles WHERE trade_date = ? AND source IN ('nse-mcp', 'kite') LIMIT 1")
+    .get(todayIST);
+  return Boolean(row);
+}
+
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
@@ -542,15 +557,23 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/history/sync") {
       const body = await readBody(req);
       const range = body.range || "5d";
-      const excludeToday = !body.includeToday;
+      const todayIST = getISTToday();
+      // Keep today strictly on NSE MCP during live market hours or if live/kite bars exist;
+      // after market close on a fresh clone with 0 today bars, include today's completed 5m session.
+      const excludeToday =
+        body.includeToday === true
+          ? false
+          : body.includeToday === false
+            ? true
+            : isMarketOpenIST() || hasTodayLiveCandles(todayIST);
       if (body.async) {
         if (!historySync.getStatus().running) {
           historySync.syncAll({ range, skipExisting: true, excludeToday }).catch(() => {});
         }
-        return sendJson(res, 202, { ok: true, started: true, status: historySync.getStatus() });
+        return sendJson(res, 202, { ok: true, started: true, excludeToday, status: historySync.getStatus() });
       }
       const result = await historySync.syncAll({ range, skipExisting: true, excludeToday });
-      return sendJson(res, 200, result);
+      return sendJson(res, 200, { ...result, excludeToday });
     }
 
     // ── Instruments ──
@@ -883,4 +906,20 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`MCFP FibSL Scanner listening at http://${HOST}:${PORT}`);
+  if (process.env.NO_AUTO_BOOTSTRAP !== "1" && db.getAvailableDates().length === 0) {
+    const excludeToday = isMarketOpenIST();
+    console.log(
+      `Local scanner.db is empty — auto-syncing 5d historic 5m candles for all 500 stocks (excludeToday=${excludeToday})...`,
+    );
+    historySync
+      .syncAll({ range: "5d", skipExisting: true, excludeToday })
+      .then((res) => {
+        console.log(
+          `Initial history sync finished: ${res.status?.succeeded || 0}/${res.status?.total || 500} stocks in ${res.status?.elapsedMs || 0}ms`,
+        );
+      })
+      .catch((err) => {
+        console.error("Initial history sync failed:", err?.message || err);
+      });
+  }
 });

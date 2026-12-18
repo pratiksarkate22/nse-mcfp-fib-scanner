@@ -43,6 +43,15 @@
   <div id="alertToastContainer" class="toast-container"></div>
 
   <main class="container">
+    <!-- First-Run Empty DB Banner -->
+    <div id="emptyDbBanner" class="empty-db-banner hidden">
+      <div id="emptyDbText">Local <code>data/scanner.db</code> is empty &mdash; syncing 5m Nifty 500 candles from Yahoo Finance...</div>
+      <div class="empty-db-actions">
+        <button type="button" id="bannerSync5dBtn" class="btn btn-primary btn-xs">Sync History (5D)</button>
+        <button type="button" id="bannerSync1mBtn" class="btn btn-secondary btn-xs">Sync History (1M)</button>
+      </div>
+    </div>
+
     <!-- Strategy Variations Selector & Rules -->
     <section class="panel variation-panel" id="variationSection">
       <div class="variation-header">
@@ -66,7 +75,7 @@
             <span class="pill pill-p2" id="varRuleBadge">Original</span>
             <span class="panel-sub" id="varRuleSummary">Exact 1:1 port of the original Pine Script v6 strategy (MCFP FibSL).</span>
           </div>
-          <div class="variation-bt" id="varRuleBacktest">22d Backtest: 204 trades &bull; 28.4% WR &bull; -&#8377;18,784 &bull; PF 0.70</div>
+          <div class="variation-bt" id="varRuleBacktest" title="Static reference benchmark from 22-day study (live KPIs below always come from your local DB)">Ref 22d Study: Loading...</div>
         </div>
         <div class="variation-rule-grid" id="varRuleGrid"></div>
       </div>

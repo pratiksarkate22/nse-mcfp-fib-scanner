@@ -104,6 +104,10 @@ const els = {
   varRuleSummary: document.getElementById("varRuleSummary"),
   varRuleBacktest: document.getElementById("varRuleBacktest"),
   varRuleGrid: document.getElementById("varRuleGrid"),
+  emptyDbBanner: document.getElementById("emptyDbBanner"),
+  emptyDbText: document.getElementById("emptyDbText"),
+  bannerSync5dBtn: document.getElementById("bannerSync5dBtn"),
+  bannerSync1mBtn: document.getElementById("bannerSync1mBtn"),
 };
 
 function fmtNum(n, d = 2) {
@@ -315,7 +319,7 @@ function renderVariationRules() {
     const b = v.backtest22d;
     const pnlText = `${b.netPnl >= 0 ? "+" : "-"}₹${fmtNum(Math.abs(b.netPnl), 0)}`;
     els.varRuleBacktest.innerHTML =
-      `22d Backtest: ${b.trades} trades &bull; ${b.wrPct.toFixed(1)}% WR &bull; ` +
+      `Ref 22d Study: ${b.trades} trades &bull; ${b.wrPct.toFixed(1)}% WR &bull; ` +
       `<span class="${b.netPnl >= 0 ? "pos" : "neg"}">${pnlText}</span> &bull; PF ${b.pf.toFixed(2)} &bull; DD ₹${fmtNum(b.maxDd, 0)}`;
   }
 
@@ -383,11 +387,34 @@ function updatePhaseTabCounts() {
   }
 }
 
+function renderEmptyDbBanner() {
+  if (!els.emptyDbBanner || !state.data) return;
+  const scanned = state.data.summary?.scannedCount || 0;
+  const hs = state.data.historySync || {};
+  if (scanned > 0 && !hs.running) {
+    els.emptyDbBanner.classList.add("hidden");
+    return;
+  }
+  if (scanned === 0) {
+    els.emptyDbBanner.classList.remove("hidden");
+    if (hs.running) {
+      els.emptyDbText.innerHTML =
+        `First-run setup: syncing Nifty 500 (${hs.range || "5d"}) from Yahoo Finance &mdash; <b>${hs.completed || 0}/${hs.total || 500}</b> stocks...`;
+    } else {
+      els.emptyDbText.innerHTML =
+        `No 5-minute candles in local <code>data/scanner.db</code> yet (market is closed or first run). Click <b>Sync History (5D)</b> or <b>(1M)</b> to load all 500 stocks. Live NSE MCP auto-builds bars during <b>09:15&ndash;15:30 IST</b>.`;
+    }
+  } else {
+    els.emptyDbBanner.classList.add("hidden");
+  }
+}
+
 function renderAll() {
   const d = state.data;
   if (!d) return;
 
   renderVariationRules();
+  renderEmptyDbBanner();
 
   // Populate date dropdown with "All Dates (History)" + individual stored dates
   const dates = d.availableDates.length ? d.availableDates : [];
@@ -1360,6 +1387,8 @@ async function triggerHistorySync(range, btn) {
 
 els.historySyncBtn.addEventListener("click", () => triggerHistorySync("5d", els.historySyncBtn));
 els.historySync1mBtn.addEventListener("click", () => triggerHistorySync("1mo", els.historySync1mBtn));
+els.bannerSync5dBtn?.addEventListener("click", () => triggerHistorySync("5d", els.bannerSync5dBtn));
+els.bannerSync1mBtn?.addEventListener("click", () => triggerHistorySync("1mo", els.bannerSync1mBtn));
 
 els.alertsBtn.addEventListener("click", async () => {
   state.alertsEnabled = !state.alertsEnabled;
@@ -1588,6 +1617,11 @@ function connectSSE() {
         const label = `Sync ${p.completed}/${p.total}`;
         if (p.range === "1mo") els.historySync1mBtn.textContent = label;
         else els.historySyncBtn.textContent = label;
+        if (state.data) state.data.historySync = p;
+        renderEmptyDbBanner();
+        if (!state.data?.summary?.scannedCount || state.data.summary.scannedCount < 480) {
+          fetchState();
+        }
       }
     } catch {}
   });
