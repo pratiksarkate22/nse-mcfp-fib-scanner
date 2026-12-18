@@ -1,0 +1,886 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ScannerDB } from "./db.mjs";
+import { loadInstrumentsCatalog, buildInstrumentsCatalog } from "./instruments.mjs";
+import { evaluateSymbolStrategy, updateOpenTradeMark, PHASE_LABELS } from "./strategy.mjs";
+import {
+  VARIATIONS,
+  getVariation,
+  getEffectiveConfig,
+  computeNiftyBreadthByTime,
+  evaluateVariationStrategy,
+} from "./variations.mjs";
+import { NseMcpPoller } from "./nseMcp.mjs";
+import { HistorySyncManager } from "./historySync.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, "..", "public");
+const PORT = Number(process.env.PORT || 3456);
+const HOST = process.env.HOST || "127.0.0.1";
+
+const db = new ScannerDB();
+let catalog = loadInstrumentsCatalog();
+const sseClients = new Set();
+const seenAlertKeys = new Set();
+const stateCache = new Map();
+
+function invalidateStateCache(onlyDate = null) {
+  if (!onlyDate) {
+    stateCache.clear();
+    return;
+  }
+  const prefix = `${onlyDate}:`;
+  for (const key of stateCache.keys()) {
+    if (key.startsWith(prefix) || key.startsWith("all:")) {
+      stateCache.delete(key);
+    }
+  }
+}
+
+function buildDayPreload(tradeDate) {
+  const candlesBySymbol = db.getCandlesForDate(tradeDate);
+  const quotesMap = db.getQuotesMap();
+  const availableDates = db.getAvailableDates();
+  const nifty50Syms = new Set(catalog.instruments.filter((i) => i.isNifty50).map((i) => i.symbol));
+  const niftyBreadthByTime = computeNiftyBreadthByTime(candlesBySymbol, nifty50Syms);
+  return { candlesBySymbol, quotesMap, availableDates, niftyBreadthByTime };
+}
+
+function seedSeenAlerts() {
+  const today = getISTToday();
+  const preload = buildDayPreload(today);
+  for (const v of VARIATIONS) {
+    const st = evaluateState(today, "nifty500", v.id, preload);
+    for (const ev of st.events) {
+      if (["ENTRY_LONG", "TRAIL_UP", "EXIT"].includes(ev.type)) {
+        seenAlertKeys.add(`${today}:${v.id}:${ev.symbol}:${ev.type}:${ev.date}`);
+      }
+    }
+  }
+}
+
+function checkAndBroadcastAlerts(tradeDate) {
+  const preload = buildDayPreload(tradeDate);
+  for (const v of VARIATIONS) {
+    const st = evaluateState(tradeDate, "nifty500", v.id, preload);
+    for (const ev of st.events) {
+      if (!["ENTRY_LONG", "TRAIL_UP", "EXIT"].includes(ev.type)) continue;
+      const key = `${tradeDate}:${v.id}:${ev.symbol}:${ev.type}:${ev.date}`;
+      if (seenAlertKeys.has(key)) continue;
+      seenAlertKeys.add(key);
+      broadcastEvent("alert", {
+        tradeDate,
+        variationId: v.id,
+        variationName: v.name,
+        symbol: ev.symbol,
+        type: ev.type,
+        date: ev.date,
+        detail: ev.detail,
+      });
+    }
+  }
+}
+
+const nsePoller = new NseMcpPoller({
+  db,
+  catalog,
+  onUpdate: (info) => {
+    const today = getISTToday();
+    invalidateStateCache(today);
+    if (info.candlesUpserted > 0) {
+      checkAndBroadcastAlerts(today);
+    }
+    broadcastEvent("update", { ...info, tradeDate: today, time: new Date().toISOString() });
+  },
+});
+
+const historySync = new HistorySyncManager({
+  db,
+  catalog,
+  onProgress: (status) => {
+    invalidateStateCache();
+    broadcastEvent("history_progress", status);
+  },
+  onComplete: (status) => {
+    invalidateStateCache();
+    broadcastEvent("update", { type: "history_sync", status, time: new Date().toISOString() });
+  },
+});
+
+seedSeenAlerts();
+
+if (process.env.AUTO_NSE_MCP === "1") {
+  nsePoller.start();
+}
+
+function getISTToday() {
+  const ist = new Date(Date.now() + 330 * 60 * 1000);
+  return ist.toISOString().slice(0, 10);
+}
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+  });
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > 25 * 1024 * 1024) {
+        reject(new Error("Payload too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (err) {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function broadcastEvent(eventName, payload) {
+  const msg = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(msg);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+function evaluateState(tradeDate, universe = "nifty500", variationId = "original", preloaded = null) {
+  const variation = getVariation(variationId);
+  const cacheKey = `${tradeDate}:${universe}:${variation.id}`;
+  const cached = stateCache.get(cacheKey);
+  if (cached) {
+    return {
+      ...cached,
+      nseMcp: nsePoller.getStatus(),
+      historySync: historySync.getStatus(),
+    };
+  }
+  const config = db.getConfig();
+  const effectiveConfig = getEffectiveConfig(config, variation.id);
+  const candlesBySymbol = preloaded?.candlesBySymbol || db.getCandlesForDate(tradeDate);
+  const quotesMap = preloaded?.quotesMap || db.getQuotesMap();
+  const isLiveDay = tradeDate === getISTToday();
+  const niftyBreadthByTime =
+    variation.id === "original"
+      ? null
+      : preloaded?.niftyBreadthByTime ||
+        computeNiftyBreadthByTime(
+          candlesBySymbol,
+          new Set(catalog.instruments.filter((i) => i.isNifty50).map((i) => i.symbol)),
+        );
+
+  const instruments =
+    universe === "nifty50"
+      ? catalog.instruments.filter((i) => i.isNifty50)
+      : catalog.instruments;
+
+  const instrumentMap = new Map(catalog.instruments.map((i) => [i.symbol, i]));
+
+  const phaseCounts = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  const symbols = [];
+  const allTrades = [];
+  const recentEvents = [];
+  let scannedCount = 0;
+
+  for (const inst of instruments) {
+    const bars = candlesBySymbol.get(inst.symbol) || [];
+    const quote = isLiveDay ? quotesMap.get(inst.symbol) || null : null;
+    const ltp = quote?.last_price ?? (bars.length ? bars[bars.length - 1].close : null);
+
+    if (bars.length === 0) {
+      phaseCounts[0]++;
+      symbols.push({
+        symbol: inst.symbol,
+        kiteId: inst.kiteId,
+        companyName: inst.companyName,
+        industry: inst.industry,
+        isNifty50: inst.isNifty50,
+        tickSize: inst.tickSize,
+        candleCount: 0,
+        phase: 0,
+        phaseLabel: PHASE_LABELS[0],
+        ltp,
+        dayOpen: quote?.day_open ?? null,
+        dayHigh: quote?.day_high ?? null,
+        dayLow: quote?.day_low ?? null,
+        volume: quote?.volume ?? null,
+        p1: null,
+        p2: null,
+        zoneStart: null,
+        zoneEnd: null,
+        zoneHit: false,
+        inTrade: false,
+        traded: false,
+        distToZonePct: null,
+      });
+      continue;
+    }
+
+    scannedCount++;
+    const res =
+      variation.id === "original"
+        ? evaluateSymbolStrategy(inst.symbol, bars, {
+            config,
+            tickSize: inst.tickSize,
+          })
+        : evaluateVariationStrategy(inst.symbol, bars, {
+            variationId: variation.id,
+            config,
+            tickSize: inst.tickSize,
+            niftyBreadthByTime,
+          });
+
+    // Apply live quote LTP to open trade if present
+    if (res.activeTrade && ltp !== null) {
+      updateOpenTradeMark(res.activeTrade, ltp, effectiveConfig);
+    }
+
+    phaseCounts[res.phase] = (phaseCounts[res.phase] || 0) + 1;
+
+    let distToZonePct = null;
+    if (res.phase === 4 && res.zoneStart && ltp) {
+      distToZonePct = Number((((ltp - res.zoneStart) / ltp) * 100).toFixed(2));
+    }
+
+    symbols.push({
+      symbol: inst.symbol,
+      kiteId: inst.kiteId,
+      companyName: inst.companyName,
+      industry: inst.industry,
+      isNifty50: inst.isNifty50,
+      tickSize: inst.tickSize,
+      candleCount: res.candleCount,
+      lastBarTime: res.lastBar?.date || null,
+      phase: res.phase,
+      phaseLabel: res.phaseLabel,
+      momHigh: res.momHigh,
+      momLow: res.momLow,
+      momBars: res.momBars,
+      consBars: res.consBars,
+      p1: res.p1,
+      p2: res.p2,
+      zoneStart: res.zoneStart !== null ? Number(res.zoneStart.toFixed(2)) : null,
+      zoneEnd: res.zoneEnd !== null ? Number(res.zoneEnd.toFixed(2)) : null,
+      zoneHit: res.zoneHit,
+      inTrade: res.inTrade,
+      traded: res.traded,
+      ltp,
+      distToZonePct,
+      activeTrade: res.activeTrade,
+    });
+
+    for (const t of res.trades) {
+      allTrades.push({
+        ...t,
+        tradeDate,
+        companyName: inst.companyName,
+        industry: inst.industry,
+        tickSize: inst.tickSize,
+      });
+    }
+
+    for (const ev of res.events) {
+      if (["ENTRY_LONG", "TRAIL_UP", "EXIT", "ZONE_HIT", "BREAKOUT"].includes(ev.type)) {
+        recentEvents.push({
+          tradeDate,
+          symbol: inst.symbol,
+          ...ev,
+        });
+      }
+    }
+  }
+
+  // Also include any custom symbols ingested outside Nifty 500
+  for (const [sym, bars] of candlesBySymbol.entries()) {
+    if (instrumentMap.has(sym) || universe === "nifty50") continue;
+    scannedCount++;
+    const quote = isLiveDay ? quotesMap.get(sym) || null : null;
+    const ltp = quote?.last_price ?? bars[bars.length - 1]?.close ?? null;
+    const res =
+      variation.id === "original"
+        ? evaluateSymbolStrategy(sym, bars, { config, tickSize: 0.05 })
+        : evaluateVariationStrategy(sym, bars, {
+            variationId: variation.id,
+            config,
+            tickSize: 0.05,
+            niftyBreadthByTime,
+          });
+    if (res.activeTrade && ltp !== null) {
+      updateOpenTradeMark(res.activeTrade, ltp, effectiveConfig);
+    }
+    phaseCounts[res.phase] = (phaseCounts[res.phase] || 0) + 1;
+    symbols.push({
+      symbol: sym,
+      kiteId: `NSE:${sym}`,
+      companyName: sym,
+      industry: "Custom",
+      isNifty50: false,
+      tickSize: 0.05,
+      candleCount: res.candleCount,
+      lastBarTime: res.lastBar?.date || null,
+      phase: res.phase,
+      phaseLabel: res.phaseLabel,
+      p1: res.p1,
+      p2: res.p2,
+      zoneStart: res.zoneStart !== null ? Number(res.zoneStart.toFixed(2)) : null,
+      zoneEnd: res.zoneEnd !== null ? Number(res.zoneEnd.toFixed(2)) : null,
+      zoneHit: res.zoneHit,
+      inTrade: res.inTrade,
+      traded: res.traded,
+      ltp,
+      activeTrade: res.activeTrade,
+    });
+    for (const t of res.trades) allTrades.push({ ...t, tradeDate });
+    for (const ev of res.events) {
+      if (["ENTRY_LONG", "TRAIL_UP", "EXIT", "ZONE_HIT", "BREAKOUT"].includes(ev.type)) {
+        recentEvents.push({ tradeDate, symbol: sym, ...ev });
+      }
+    }
+  }
+
+  allTrades.sort((a, b) => {
+    if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
+    return String(b.entryTime).localeCompare(String(a.entryTime));
+  });
+
+  recentEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const openTrades = allTrades.filter((t) => t.status === "OPEN");
+  const closedTrades = allTrades.filter((t) => t.status === "CLOSED");
+  const netPnl = allTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const realizedPnl = closedTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const unrealizedPnl = openTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const winners = closedTrades.filter((t) => t.netPnl > 0).length;
+
+  const latestScan = db.getLatestScanRun(tradeDate);
+  const availableDates = db.getAvailableDates();
+
+  const result = {
+    tradeDate,
+    universe,
+    variation,
+    variations: VARIATIONS,
+    config,
+    effectiveConfig,
+    availableDates,
+    latestScan,
+    nseMcp: nsePoller.getStatus(),
+    historySync: historySync.getStatus(),
+    summary: {
+      totalUniverse: instruments.length,
+      scannedCount,
+      phaseCounts,
+      totalLongTrades: allTrades.length,
+      openTradesCount: openTrades.length,
+      closedTradesCount: closedTrades.length,
+      winnersCount: winners,
+      netPnl: Number(netPnl.toFixed(2)),
+      realizedPnl: Number(realizedPnl.toFixed(2)),
+      unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
+    },
+    trades: allTrades,
+    events: recentEvents.slice(0, 100),
+    symbols,
+  };
+  stateCache.set(cacheKey, result);
+  return result;
+}
+
+function evaluateAllDatesState(universe = "nifty500", variationId = "original") {
+  const variation = getVariation(variationId);
+  const cacheKey = `all:${universe}:${variation.id}`;
+  const cached = stateCache.get(cacheKey);
+  if (cached) {
+    return {
+      ...cached,
+      nseMcp: nsePoller.getStatus(),
+      historySync: historySync.getStatus(),
+    };
+  }
+  const availableDates = db.getAvailableDates();
+  const latestDate = availableDates[0] || getISTToday();
+  const base = evaluateState(latestDate, universe, variation.id);
+
+  const allTrades = [];
+  const allEvents = [];
+  for (const d of availableDates) {
+    const dayState = d === latestDate ? base : evaluateState(d, universe, variation.id);
+    allTrades.push(...dayState.trades);
+    allEvents.push(...dayState.events);
+  }
+
+  allTrades.sort((a, b) => {
+    if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
+    return String(b.entryTime).localeCompare(String(a.entryTime));
+  });
+  allEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const openTrades = allTrades.filter((t) => t.status === "OPEN");
+  const closedTrades = allTrades.filter((t) => t.status === "CLOSED");
+  const netPnl = allTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const realizedPnl = closedTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const unrealizedPnl = openTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const winners = closedTrades.filter((t) => t.netPnl > 0).length;
+
+  const result = {
+    ...base,
+    tradeDate: "all",
+    summary: {
+      ...base.summary,
+      daysCount: availableDates.length,
+      totalLongTrades: allTrades.length,
+      openTradesCount: openTrades.length,
+      closedTradesCount: closedTrades.length,
+      winnersCount: winners,
+      netPnl: Number(netPnl.toFixed(2)),
+      realizedPnl: Number(realizedPnl.toFixed(2)),
+      unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
+    },
+    trades: allTrades,
+    events: allEvents.slice(0, 150),
+  };
+  stateCache.set(cacheKey, result);
+  return result;
+}
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+};
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    const pathname = url.pathname;
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+      });
+      return res.end();
+    }
+
+    // ── SSE Stream ──
+    if (req.method === "GET" && pathname === "/api/stream") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.write(`event: connected\ndata: ${JSON.stringify({ time: new Date().toISOString() })}\n\n`);
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+
+    // ── Health ──
+    if (req.method === "GET" && pathname === "/api/health") {
+      const dates = db.getAvailableDates();
+      return sendJson(res, 200, {
+        ok: true,
+        todayIST: getISTToday(),
+        availableDates: dates,
+        instrumentsCount: catalog.instruments.length,
+        sseClients: sseClients.size,
+        nseMcp: nsePoller.getStatus(),
+      });
+    }
+
+    // ── NSE MCP Live 500-Stock Poller ──
+    if (req.method === "GET" && pathname === "/api/nse-mcp/status") {
+      return sendJson(res, 200, nsePoller.getStatus());
+    }
+
+    if (req.method === "POST" && pathname === "/api/nse-mcp/poll") {
+      const result = await nsePoller.pollOnce();
+      return sendJson(res, 200, { ...result, status: nsePoller.getStatus() });
+    }
+
+    if (req.method === "POST" && pathname === "/api/nse-mcp/start") {
+      return sendJson(res, 200, { ok: true, status: nsePoller.start() });
+    }
+
+    if (req.method === "POST" && pathname === "/api/nse-mcp/stop") {
+      return sendJson(res, 200, { ok: true, status: nsePoller.stop() });
+    }
+
+    // ── Historic 5m Backfill (All 500 Stocks) ──
+    if (req.method === "GET" && pathname === "/api/history/status") {
+      return sendJson(res, 200, historySync.getStatus());
+    }
+
+    if (req.method === "POST" && pathname === "/api/history/sync") {
+      const body = await readBody(req);
+      const range = body.range || "5d";
+      const excludeToday = !body.includeToday;
+      if (body.async) {
+        if (!historySync.getStatus().running) {
+          historySync.syncAll({ range, skipExisting: true, excludeToday }).catch(() => {});
+        }
+        return sendJson(res, 202, { ok: true, started: true, status: historySync.getStatus() });
+      }
+      const result = await historySync.syncAll({ range, skipExisting: true, excludeToday });
+      return sendJson(res, 200, result);
+    }
+
+    // ── Instruments ──
+    if (req.method === "GET" && pathname === "/api/instruments") {
+      return sendJson(res, 200, catalog);
+    }
+
+    if (req.method === "POST" && pathname === "/api/instruments/refresh") {
+      catalog = buildInstrumentsCatalog();
+      return sendJson(res, 200, { ok: true, summary: catalog.summary });
+    }
+
+    // ── Progressive Streaming State (NDJSON: sends latest date first, then streams history) ──
+    if (req.method === "GET" && pathname === "/api/state/stream") {
+      const universe = url.searchParams.get("universe") || "nifty500";
+      const variationId = url.searchParams.get("variation") || "original";
+      const variation = getVariation(variationId);
+      const availableDates = db.getAvailableDates();
+
+      res.writeHead(200, {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache, no-store",
+        Connection: "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+        "X-Accel-Buffering": "no",
+      });
+
+      let closed = false;
+      req.on("close", () => {
+        closed = true;
+      });
+
+      const writeChunk = (obj) => {
+        if (closed || res.writableEnded) return;
+        res.write(JSON.stringify(obj) + "\n");
+      };
+
+      // Fast path: if entire all-dates aggregate is already cached, emit immediately in 1 shot
+      const cachedAll = stateCache.get(`all:${universe}:${variation.id}`);
+      if (cachedAll) {
+        writeChunk({
+          type: "snapshot",
+          state: {
+            ...cachedAll,
+            nseMcp: nsePoller.getStatus(),
+            historySync: historySync.getStatus(),
+          },
+          dayIndex: availableDates.length,
+          totalDays: availableDates.length,
+        });
+        writeChunk({ type: "done", totalDays: availableDates.length, cached: true });
+        return res.end();
+      }
+
+      if (availableDates.length === 0) {
+        const empty = evaluateState(getISTToday(), universe, variation.id);
+        writeChunk({ type: "snapshot", state: { ...empty, tradeDate: "all" }, dayIndex: 0, totalDays: 0 });
+        writeChunk({ type: "done", totalDays: 0 });
+        return res.end();
+      }
+
+      const allTrades = [];
+      const allEvents = [];
+      let baseState = null;
+
+      for (let i = 0; i < availableDates.length; i++) {
+        if (closed) break;
+        const d = availableDates[i];
+        const dayState = evaluateState(d, universe, variation.id);
+        if (i === 0) {
+          baseState = dayState;
+          allTrades.push(...dayState.trades);
+          allEvents.push(...dayState.events);
+          writeChunk({
+            type: "first",
+            state: {
+              ...dayState,
+              tradeDate: "all",
+              summary: { ...dayState.summary, daysCount: 1, totalDays: availableDates.length },
+            },
+            dayIndex: 1,
+            totalDays: availableDates.length,
+            chunkDate: d,
+          });
+        } else {
+          allTrades.push(...dayState.trades);
+          allEvents.push(...dayState.events);
+          writeChunk({
+            type: "day",
+            chunkDate: d,
+            trades: dayState.trades,
+            events: dayState.events,
+            dayIndex: i + 1,
+            totalDays: availableDates.length,
+          });
+        }
+        // Yield to event loop so concurrent chart clicks (/api/symbol/...) run immediately
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+
+      if (!closed && baseState) {
+        allTrades.sort((a, b) => {
+          if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
+          return String(b.entryTime).localeCompare(String(a.entryTime));
+        });
+        allEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+        const openTrades = allTrades.filter((t) => t.status === "OPEN");
+        const closedTrades = allTrades.filter((t) => t.status === "CLOSED");
+        const netPnl = allTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+        const realizedPnl = closedTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+        const unrealizedPnl = openTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+        const winners = closedTrades.filter((t) => t.netPnl > 0).length;
+
+        stateCache.set(`all:${universe}:${variation.id}`, {
+          ...baseState,
+          tradeDate: "all",
+          summary: {
+            ...baseState.summary,
+            daysCount: availableDates.length,
+            totalLongTrades: allTrades.length,
+            openTradesCount: openTrades.length,
+            closedTradesCount: closedTrades.length,
+            winnersCount: winners,
+            netPnl: Number(netPnl.toFixed(2)),
+            realizedPnl: Number(realizedPnl.toFixed(2)),
+            unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
+          },
+          trades: allTrades,
+          events: allEvents.slice(0, 150),
+        });
+        writeChunk({ type: "done", totalDays: availableDates.length, cached: false });
+      }
+      return res.end();
+    }
+
+    // ── State ──
+    if (req.method === "GET" && pathname === "/api/state") {
+      const dates = db.getAvailableDates();
+      const requestedDate = url.searchParams.get("date");
+      const universe = url.searchParams.get("universe") || "nifty500";
+      const variationId = url.searchParams.get("variation") || "original";
+      if (requestedDate === "all") {
+        return sendJson(res, 200, evaluateAllDatesState(universe, variationId));
+      }
+      const tradeDate = requestedDate || dates[0] || getISTToday();
+      const state = evaluateState(tradeDate, universe, variationId);
+      return sendJson(res, 200, state);
+    }
+
+    // ── Test Trade Alert ──
+    if (req.method === "POST" && pathname === "/api/alerts/test") {
+      const payload = {
+        tradeDate: getISTToday(),
+        variationId: "original",
+        variationName: "Original (Pine 1:1)",
+        symbol: "GRAPHITE",
+        type: "ENTRY_LONG",
+        date: new Date().toISOString(),
+        detail: "Test Alert: LONG 51 @ 834.20 | Initial Fib SL 825.00",
+      };
+      broadcastEvent("alert", payload);
+      return sendJson(res, 200, { ok: true, alert: payload });
+    }
+
+    // ── Active Candidates (non-dead symbols for fast incremental Kite polling) ──
+    if (req.method === "GET" && pathname === "/api/candidates") {
+      const dates = db.getAvailableDates();
+      const tradeDate = url.searchParams.get("date") || dates[0] || getISTToday();
+      const universe = url.searchParams.get("universe") || "nifty500";
+      const state = evaluateState(tradeDate, universe);
+      const active = state.symbols
+        .filter((s) => s.phase !== 5 || s.inTrade)
+        .map((s) => {
+          const inst = catalog.instruments.find((i) => i.symbol === s.symbol);
+          return {
+            symbol: s.symbol,
+            kiteId: s.kiteId,
+            instrumentToken: inst?.instrumentToken || null,
+            phase: s.phase,
+            inTrade: s.inTrade,
+            lastBarTime: s.lastBarTime,
+          };
+        });
+      return sendJson(res, 200, {
+        tradeDate,
+        totalUniverse: state.summary.totalUniverse,
+        activeCount: active.length,
+        candidates: active,
+      });
+    }
+
+    // ── Single Symbol Chart & Breakdown ──
+    if (req.method === "GET" && pathname.startsWith("/api/symbol/")) {
+      const symbol = decodeURIComponent(pathname.slice("/api/symbol/".length)).replace(/^NSE:/, "");
+      const dates = db.getAvailableDates();
+      const tradeDate = url.searchParams.get("date") || dates[0] || getISTToday();
+      const variationId = url.searchParams.get("variation") || "original";
+      const variation = getVariation(variationId);
+      const candles = db.getSymbolCandles(symbol, tradeDate);
+      const inst = catalog.instruments.find((i) => i.symbol === symbol);
+      const config = db.getConfig();
+      const effectiveConfig = getEffectiveConfig(config, variation.id);
+
+      let niftyBreadthByTime = null;
+      if (variation.filters?.minBreadth) {
+        const dayCandles = db.getCandlesForDate(tradeDate);
+        const nifty50Syms = new Set(catalog.instruments.filter((i) => i.isNifty50).map((i) => i.symbol));
+        niftyBreadthByTime = computeNiftyBreadthByTime(dayCandles, nifty50Syms);
+      }
+
+      const evaluation =
+        variation.id === "original"
+          ? evaluateSymbolStrategy(symbol, candles, {
+              config,
+              tickSize: inst?.tickSize || 0.05,
+            })
+          : evaluateVariationStrategy(symbol, candles, {
+              variationId: variation.id,
+              config,
+              tickSize: inst?.tickSize || 0.05,
+              niftyBreadthByTime,
+            });
+      const quote = db.getQuotesMap().get(symbol) || null;
+      if (evaluation.activeTrade && quote?.last_price) {
+        updateOpenTradeMark(evaluation.activeTrade, quote.last_price, effectiveConfig);
+      }
+      return sendJson(res, 200, {
+        symbol,
+        tradeDate,
+        variation,
+        effectiveConfig,
+        instrument: inst || null,
+        quote,
+        candles,
+        evaluation,
+      });
+    }
+
+    // ── Ingest 5m Candles ──
+    if (req.method === "POST" && pathname === "/api/ingest") {
+      const body = await readBody(req);
+      const candlesMap = body.candles || {};
+      const source = body.source || "kite-mcp";
+      const notes = body.notes || "";
+
+      const stats = db.upsertCandles(candlesMap);
+      const tradeDate = body.tradeDate || stats.tradeDates[stats.tradeDates.length - 1] || getISTToday();
+      if (stats.tradeDates?.length) {
+        for (const d of stats.tradeDates) invalidateStateCache(d);
+      } else {
+        invalidateStateCache(tradeDate);
+      }
+      db.logScanRun(tradeDate, source, stats.symbolsCount, notes);
+
+      if (tradeDate === getISTToday()) {
+        checkAndBroadcastAlerts(tradeDate);
+      }
+
+      broadcastEvent("update", {
+        type: "candles",
+        tradeDate,
+        symbolsCount: stats.symbolsCount,
+        candlesUpserted: stats.candlesUpserted,
+        time: new Date().toISOString(),
+      });
+
+      return sendJson(res, 200, { ok: true, ...stats, tradeDate });
+    }
+
+    // ── Ingest Live Quotes / LTP ──
+    if (req.method === "POST" && pathname === "/api/quotes") {
+      const body = await readBody(req);
+      const quotesMap = body.quotes || body.data || {};
+      const updated = db.upsertQuotes(quotesMap);
+      invalidateStateCache(getISTToday());
+      broadcastEvent("update", {
+        type: "quotes",
+        updated,
+        time: new Date().toISOString(),
+      });
+      return sendJson(res, 200, { ok: true, updated });
+    }
+
+    // ── Update Config ──
+    if (req.method === "POST" && pathname === "/api/config") {
+      const body = await readBody(req);
+      const next = db.saveConfig(body);
+      invalidateStateCache();
+      broadcastEvent("update", { type: "config", time: new Date().toISOString() });
+      return sendJson(res, 200, { ok: true, config: next });
+    }
+
+    // ── Local Vendor Assets ──
+    if (req.method === "GET" && pathname === "/vendor/lightweight-charts.mjs") {
+      const lwPath = path.resolve(
+        __dirname,
+        "..",
+        "node_modules",
+        "lightweight-charts",
+        "dist",
+        "lightweight-charts.standalone.production.mjs",
+      );
+      if (fs.existsSync(lwPath)) {
+        res.writeHead(200, {
+          "Content-Type": "text/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=86400",
+        });
+        return fs.createReadStream(lwPath).pipe(res);
+      }
+    }
+
+    // ── Static Files ──
+    if (req.method === "GET") {
+      let relPath = pathname === "/" ? "/index.html" : pathname;
+      const safePath = path.normalize(relPath).replace(/^(\.\.[\/\\])+/, "");
+      const filePath = path.join(PUBLIC_DIR, safePath);
+      if (filePath.startsWith(PUBLIC_DIR) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+        const ext = path.extname(filePath);
+        res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+        return fs.createReadStream(filePath).pipe(res);
+      }
+    }
+
+    sendJson(res, 404, { error: "Not found" });
+  } catch (err) {
+    console.error("Server error:", err);
+    sendJson(res, 500, { error: err.message || "Internal server error" });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`MCFP FibSL Scanner listening at http://${HOST}:${PORT}`);
+});

@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Local SQLite database (exceeds GitHub 100 MB limit; populated via live NSE MCP & Sync History)
+data/scanner.db
+data/scanner.db-shm
+data/scanner.db-wal
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

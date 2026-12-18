@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MCFP FibSL — NSE 5m Kite Live Scanner</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>MCFP FibSL <span class="badge-sub">NSE 5m</span></h1>
+        <p class="subtitle">Momentum-Consolidation Fib Pullback &bull; NSE MCP + Kite MCP Tracker</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="control-group">
+        <label for="dateSelect">Date</label>
+        <select id="dateSelect"></select>
+      </div>
+      <div class="control-group">
+        <label for="universeSelect">Universe</label>
+        <select id="universeSelect">
+          <option value="nifty500">Nifty 500</option>
+          <option value="nifty50">Nifty 50</option>
+        </select>
+      </div>
+      <span id="nseStatusBadge" class="status-pill offline" title="Current date live feed: Official NSE CM Market Live MCP (1m crawl, ~1-3m delay)">NSE Live: Idle</span>
+      <button id="nsePollBtn" class="btn btn-secondary" title="Fetch today's live snapshots for all 500 stocks from mcp.nseindia.in">Poll NSE 500</button>
+      <button id="nseAutoBtn" class="btn btn-secondary" title="Toggle 60s auto-polling for today's live candles from mcp.nseindia.in">Auto 60s: OFF</button>
+      <button id="historySyncBtn" class="btn btn-secondary" title="Sync historic 5-minute candles (< today) for all 500 stocks (5 days)">Sync History (5D)</button>
+      <button id="historySync1mBtn" class="btn btn-secondary" title="Sync historic 5-minute candles (< today) for all 500 stocks (1 month)">Sync History (1M)</button>
+      <button id="alertsBtn" class="btn btn-secondary" title="Enable/Mute sound & browser alerts on new Long entries">Alerts: ON</button>
+      <span id="sseStatus" class="status-pill offline">Connecting...</span>
+      <button id="refreshBtn" class="btn btn-secondary" title="Refresh state">Refresh</button>
+      <button id="configBtn" class="btn btn-primary">Strategy Inputs</button>
+    </div>
+  </header>
+
+  <div id="alertToastContainer" class="toast-container"></div>
+
+  <main class="container">
+    <!-- Strategy Variations Selector & Rules -->
+    <section class="panel variation-panel" id="variationSection">
+      <div class="variation-header">
+        <div class="variation-tabs-wrap">
+          <span class="variation-heading">Strategy Variations</span>
+          <div class="phase-tabs" id="variationTabs">
+            <button type="button" class="tab active" data-variation="original">Original (Pine 1:1)</button>
+            <button type="button" class="tab" data-variation="top_risk_adj">Top Risk-Adj (+&#8377;6,420)</button>
+            <button type="button" class="tab" data-variation="tight_morning">Tight Morning (+&#8377;4,461)</button>
+            <button type="button" class="tab" data-variation="higher_freq">Higher Freq (+&#8377;5,280)</button>
+            <button type="button" class="tab" data-variation="balanced_pine">Balanced (+&#8377;2,817)</button>
+            <button type="button" class="tab" data-variation="morning_star_786">Morning Star ~0.786</button>
+          </div>
+        </div>
+        <button type="button" id="toggleRulesBtn" class="btn btn-secondary btn-xs">Strategy Rules</button>
+      </div>
+      <div class="variation-rules" id="variationRulesBox">
+        <div class="variation-meta-row">
+          <div class="variation-title-group">
+            <strong id="varRuleTitle">Original (Pine 1:1)</strong>
+            <span class="pill pill-p2" id="varRuleBadge">Original</span>
+            <span class="panel-sub" id="varRuleSummary">Exact 1:1 port of the original Pine Script v6 strategy (MCFP FibSL).</span>
+          </div>
+          <div class="variation-bt" id="varRuleBacktest">22d Backtest: 204 trades &bull; 28.4% WR &bull; -&#8377;18,784 &bull; PF 0.70</div>
+        </div>
+        <div class="variation-rule-grid" id="varRuleGrid"></div>
+      </div>
+    </section>
+
+    <!-- KPI Strip -->
+    <section class="kpi-grid" id="kpiGrid">
+      <div class="kpi-card">
+        <div class="kpi-label">Trades Taken Long</div>
+        <div class="kpi-value" id="kpiLongs">0</div>
+        <div class="kpi-meta" id="kpiLongsMeta">0 open &bull; 0 closed</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Net Day PnL</div>
+        <div class="kpi-value" id="kpiPnl">&#8377;0.00</div>
+        <div class="kpi-meta" id="kpiPnlMeta">Realized &#8377;0 &bull; Unrl &#8377;0</div>
+      </div>
+      <div class="kpi-card accent-amber">
+        <div class="kpi-label">Phase 4: Fib Zone</div>
+        <div class="kpi-value" id="kpiPhase4">0</div>
+        <div class="kpi-meta">Pullback watching bullish close</div>
+      </div>
+      <div class="kpi-card accent-cyan">
+        <div class="kpi-label">Phase 3: Breakout Run</div>
+        <div class="kpi-value" id="kpiPhase3">0</div>
+        <div class="kpi-meta">Tracking P2 high after P1 break</div>
+      </div>
+      <div class="kpi-card accent-blue">
+        <div class="kpi-label">Phase 1&ndash;2: Early Setup</div>
+        <div class="kpi-value" id="kpiPhase12">0</div>
+        <div class="kpi-meta" id="kpiPhase12Meta">0 mom &bull; 0 cons</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Kite Coverage</div>
+        <div class="kpi-value" id="kpiCoverage">0 / 500</div>
+        <div class="kpi-meta" id="kpiLastSync">No scans yet</div>
+      </div>
+    </section>
+
+    <!-- Trades Taken Long -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>Trades Taken Long <span id="streamStatus" class="stream-badge hidden"></span></h2>
+          <p class="panel-sub">Real-time signal entries, Fib-snapped initial SL, dynamic R-multiple trailing stops &amp; PnL</p>
+        </div>
+        <div class="panel-actions">
+          <button type="button" id="clearTradeFiltersBtn" class="btn btn-secondary btn-xs hidden">Clear Filters</button>
+          <span class="hint">Click header to sort &bull; row to inspect chart</span>
+        </div>
+      </div>
+      <div class="table-wrap" id="tradesWrap">
+        <table id="tradesTable">
+          <thead>
+            <tr class="sort-row" id="tradesSortRow">
+              <th class="sortable" data-sort="symbol">Symbol</th>
+              <th class="sortable" data-sort="entryTime">Entry</th>
+              <th class="sortable" data-sort="qty">Qty</th>
+              <th class="sortable" data-sort="entryPrice">Entry &#8377;</th>
+              <th class="sortable" data-sort="initialSL">Init Fib SL</th>
+              <th class="sortable" data-sort="slPrice">Trail SL</th>
+              <th class="sortable" data-sort="exitPrice">LTP / Exit</th>
+              <th class="sortable" data-sort="achievedR">R (Max / Lock)</th>
+              <th class="sortable" data-sort="netPnl">Net PnL</th>
+              <th class="sortable" data-sort="status">Status</th>
+            </tr>
+            <tr class="filter-row" id="tradesFilterRow">
+              <th><input type="search" class="col-filter" data-col="symbol" placeholder="Symbol..." /></th>
+              <th><input type="search" class="col-filter" data-col="entryTime" placeholder="Date/Time" /></th>
+              <th><input type="number" class="col-filter" data-col="minQty" placeholder=">=" /></th>
+              <th><input type="number" class="col-filter" data-col="minEntry" placeholder=">=" /></th>
+              <th><input type="search" class="col-filter" data-col="fibSL" placeholder="0.5 / raw" /></th>
+              <th>
+                <select class="col-filter" data-col="trailed">
+                  <option value="">All</option>
+                  <option value="yes">Trailed &#8593;</option>
+                  <option value="no">Initial</option>
+                </select>
+              </th>
+              <th><input type="number" class="col-filter" data-col="minExit" placeholder=">=" /></th>
+              <th><input type="number" step="0.1" class="col-filter" data-col="minR" placeholder="R >=" /></th>
+              <th>
+                <select class="col-filter" data-col="pnlSign">
+                  <option value="">All</option>
+                  <option value="win">Win (&gt;0)</option>
+                  <option value="loss">Loss (&le;0)</option>
+                </select>
+              </th>
+              <th>
+                <select class="col-filter" data-col="status">
+                  <option value="">All</option>
+                  <option value="OPEN">OPEN LONG</option>
+                  <option value="Trailing SL">Trailing SL</option>
+                  <option value="Initial SL">Initial SL</option>
+                  <option value="Square-off">Square-off</option>
+                  <option value="Stop Loss (Gap)">Gap SL</option>
+                </select>
+              </th>
+            </tr>
+          </thead>
+          <tbody id="tradesBody">
+            <tr><td colspan="10" class="empty-cell">No Long trades triggered yet for selected date.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="table-footer hidden" id="tradesFooter">
+        <span class="hint" id="tradesCountInfo"></span>
+        <button type="button" id="tradesMoreBtn" class="btn btn-secondary btn-xs">Load more</button>
+      </div>
+    </section>
+
+    <!-- Chart + Event Inspector -->
+    <section class="inspector-grid" id="inspectorSection">
+      <div class="panel chart-panel">
+        <div class="panel-header chart-panel-header">
+          <div>
+            <h2 id="chartTitle">Select a symbol to inspect 5m chart</h2>
+            <p class="panel-sub" id="chartMeta">P1, P2, 0.500&ndash;0.786 Fib Zone, Entry &amp; Dynamic Trailing SL</p>
+          </div>
+          <div class="chart-controls">
+            <div class="chart-mode-tabs" id="chartModeTabs">
+              <button type="button" class="tab active" data-chart-mode="strategy">Strategy Chart (TV)</button>
+              <button type="button" class="tab" data-chart-mode="widget">TradingView Widget</button>
+            </div>
+            <button type="button" id="fitChartBtn" class="btn btn-secondary btn-xs">Fit</button>
+          </div>
+        </div>
+        <div class="chart-legend-bar" id="chartLegendBar">
+          <div class="chart-legend">
+            <span class="leg p2">P2 (0)</span>
+            <span class="leg p1">P1 (1)</span>
+            <span class="leg zone">Fib 0.5&ndash;0.786</span>
+            <span class="leg entry">Entry</span>
+            <span class="leg sl">Trail SL</span>
+          </div>
+          <div id="chartHud" class="chart-hud">Hover candle for OHLCV &amp; Fib levels</div>
+        </div>
+        <div class="chart-container">
+          <div id="lwChartContainer" class="chart-host"></div>
+          <div id="tvWidgetContainer" class="chart-host hidden"></div>
+        </div>
+      </div>
+
+      <div class="panel events-panel">
+        <div class="panel-header">
+          <div>
+            <h2 id="eventsTitle">Live Signal Feed</h2>
+            <p class="panel-sub" id="eventsSub">Latest breakouts, zone hits, Long entries &amp; SL trails</p>
+          </div>
+        </div>
+        <div class="events-list" id="eventsList">
+          <div class="empty-cell">Waiting for Kite 5m candle scans...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Universe Scanner Table -->
+    <section class="panel">
+      <div class="panel-header scanner-header">
+        <div class="phase-tabs" id="phaseTabs">
+          <button class="tab active" data-phase="active">Active Setup</button>
+          <button class="tab" data-phase="zone_hit">Zone Hit</button>
+          <button class="tab" data-phase="scanned">Scanned</button>
+          <button class="tab" data-phase="4">Phase 4 (Fib Zone)</button>
+          <button class="tab" data-phase="3">Phase 3 (Breakout)</button>
+          <button class="tab" data-phase="2">Phase 2 (Consol)</button>
+          <button class="tab" data-phase="1">Phase 1 (Mom)</button>
+          <button class="tab" data-phase="5">Phase 5 (Dead)</button>
+          <button class="tab" data-phase="all">All Symbols</button>
+        </div>
+        <div class="search-wrap scanner-actions">
+          <button type="button" id="clearScannerFiltersBtn" class="btn btn-secondary btn-xs hidden">Clear Filters</button>
+          <input type="search" id="searchInput" placeholder="Search symbol, company, sector..." />
+        </div>
+      </div>
+      <div class="table-wrap" id="scannerWrap">
+        <table id="scannerTable">
+          <thead>
+            <tr class="sort-row" id="scannerSortRow">
+              <th class="sortable" data-sort="symbol">Symbol</th>
+              <th class="sortable" data-sort="industry">Industry</th>
+              <th class="sortable" data-sort="phase">Phase</th>
+              <th class="sortable" data-sort="candleCount">Bars</th>
+              <th class="sortable" data-sort="momHigh">Mom Range</th>
+              <th class="sortable" data-sort="p1">P1</th>
+              <th class="sortable" data-sort="p2">P2</th>
+              <th class="sortable" data-sort="zoneStart">Fib Zone</th>
+              <th class="sortable" data-sort="ltp">LTP</th>
+              <th class="sortable" data-sort="stateSort">State</th>
+            </tr>
+            <tr class="filter-row" id="scannerFilterRow">
+              <th>
+                <input type="search" class="col-filter" data-col="symbol" placeholder="Sym..." />
+              </th>
+              <th><input type="search" class="col-filter" data-col="industry" placeholder="Sector..." /></th>
+              <th>
+                <select class="col-filter" data-col="phase">
+                  <option value="">All</option>
+                  <option value="0">P0</option>
+                  <option value="1">P1</option>
+                  <option value="2">P2</option>
+                  <option value="3">P3</option>
+                  <option value="4">P4</option>
+                  <option value="5">P5</option>
+                </select>
+              </th>
+              <th><input type="number" class="col-filter" data-col="minBars" placeholder=">=" /></th>
+              <th><input type="search" class="col-filter" data-col="hasMom" placeholder="mom" /></th>
+              <th><input type="number" class="col-filter" data-col="minP1" placeholder=">=" /></th>
+              <th><input type="number" class="col-filter" data-col="minP2" placeholder=">=" /></th>
+              <th>
+                <select class="col-filter" data-col="zoneHit">
+                  <option value="">All</option>
+                  <option value="yes">Zone Hit</option>
+                  <option value="no">Not Hit</option>
+                </select>
+              </th>
+              <th><input type="number" class="col-filter" data-col="minLtp" placeholder=">=" /></th>
+              <th>
+                <select class="col-filter" data-col="stateFilter">
+                  <option value="">All</option>
+                  <option value="in_trade">In Trade</option>
+                  <option value="zone_hit">Zone Hit</option>
+                  <option value="traded">Traded</option>
+                  <option value="no_bars">No Bars</option>
+                </select>
+              </th>
+            </tr>
+          </thead>
+          <tbody id="scannerBody">
+            <tr><td colspan="10" class="empty-cell">Loading universe...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="table-footer hidden" id="scannerFooter">
+        <span class="hint" id="scannerCountInfo"></span>
+        <button type="button" id="scannerMoreBtn" class="btn btn-secondary btn-xs">Load more</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Strategy Inputs Drawer -->
+  <div id="configModal" class="modal hidden">
+    <div class="modal-backdrop" id="configBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Strategy Inputs (Pine Script 1:1)</h3>
+        <button id="closeConfigBtn" class="btn btn-secondary">Close</button>
+      </div>
+      <form id="configForm" class="config-grid">
+        <label>Risk per Trade (Rs)<input type="number" step="10" name="riskPerTrade" /></label>
+        <label>Snap SL to Fib Level
+          <select name="useFibSL">
+            <option value="true">True</option>
+            <option value="false">False (Raw Low)</option>
+          </select>
+        </label>
+        <label>Extra SL Buffer (Rs)<input type="number" step="0.05" name="slBuffer" /></label>
+        <label>Max Momentum Bars<input type="number" min="1" max="6" name="maxMomBars" /></label>
+        <label>Max Cons Retraction<input type="number" step="0.05" min="0.3" max="0.8" name="maxConsRetr" /></label>
+        <label>Min Cons Bars<input type="number" min="1" max="10" name="minConsBars" /></label>
+        <label>Max Cons Bars<input type="number" min="2" max="40" name="maxConsBars" /></label>
+        <label>Use Mom High for P1
+          <select name="useMomHighForP1">
+            <option value="true">True</option>
+            <option value="false">False</option>
+          </select>
+        </label>
+        <label>Zone Start Fib<input type="number" step="0.001" min="0.5" max="0.9" name="zoneStartFib" /></label>
+        <label>Zone End Fib<input type="number" step="0.001" min="0.6" max="0.95" name="zoneEndFib" /></label>
+        <label>Extend P2 on New High
+          <select name="extendP2">
+            <option value="true">True</option>
+            <option value="false">False</option>
+          </select>
+        </label>
+        <label>Last Entry (HHMM)<input type="number" min="916" max="1529" name="lastEntry" /></label>
+        <label>Square-off (HHMM)<input type="number" min="916" max="1529" name="squareOff" /></label>
+        <div class="modal-footer">
+          <button type="button" id="testAlertBtn" class="btn btn-secondary">Test Trade Alert</button>
+          <button type="submit" class="btn btn-primary">Save &amp; Re-evaluate</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
