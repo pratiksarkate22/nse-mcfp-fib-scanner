@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/server.mjs",
-    "start:live": "AUTO_NSE_MCP=1 node src/server.mjs",
+    "start:live": "node src/server.mjs --live",
     "test": "node --test test/*.test.mjs",
     "sync-instruments": "node -e \"import('./src/instruments.mjs').then(m => console.log(m.buildInstrumentsCatalog().summary))\""
   },

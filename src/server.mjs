@@ -111,7 +111,7 @@ const historySync = new HistorySyncManager({
 
 seedSeenAlerts();
 
-if (process.env.AUTO_NSE_MCP === "1") {
+if (process.env.AUTO_NSE_MCP === "1" || process.argv.includes("--live")) {
   nsePoller.start();
 }
 

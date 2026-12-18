@@ -106,6 +106,10 @@ Start the server bound to all interfaces:
 ```bash
 HOST=0.0.0.0 pnpm run start:live
 ```
+On Windows (`cmd.exe`):
+```cmd
+set HOST=0.0.0.0 && pnpm run start:live
+```
 Find your phone/host IP (e.g. `192.168.1.2`) and open on your laptop:
 ```text
 http://192.168.1.2:3456
