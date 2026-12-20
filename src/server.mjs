@@ -17,8 +17,8 @@ import { HistorySyncManager } from "./historySync.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "..", "public");
-const PORT = Number(process.env.PORT || 3456);
-const HOST = process.env.HOST || "127.0.0.1";
+const PORT = Number(String(process.env.PORT || 3456).trim()) || 3456;
+const HOST = String(process.env.HOST || "127.0.0.1").trim() || "127.0.0.1";
 
 const db = new ScannerDB();
 let catalog = loadInstrumentsCatalog();
