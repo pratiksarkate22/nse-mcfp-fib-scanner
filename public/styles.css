@@ -533,3 +533,43 @@ th.sortable.sort-desc::after {
   display: flex;
   gap: 8px;
 }
+
+/* Long / Short Section Headers & Accents */
+.section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 2px 0;
+}
+.short-heading {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+}
+.side-badge {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.side-long {
+  background: var(--green-soft);
+  color: var(--green);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+.side-short {
+  background: var(--red-soft);
+  color: var(--red);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+}
+.jump-link {
+  margin-left: auto;
+  text-decoration: none;
+}
+.kpi-card.accent-red { border-left: 3px solid var(--red); }
+.short-panel { border-color: rgba(239, 68, 68, 0.25); }
+.toast.ENTRY_SHORT { border-left-color: var(--red); }
+.toast.TRAIL_DOWN { border-left-color: var(--amber); }
+.pill-open-short { background: var(--red-soft); color: var(--red); border: 1px solid rgba(239, 68, 68, 0.4); }

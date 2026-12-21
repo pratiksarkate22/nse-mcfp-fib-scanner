@@ -12,6 +12,8 @@ import {
   computeNiftyBreadthByTime,
   evaluateVariationStrategy,
 } from "./variations.mjs";
+import { evaluateShortSymbolStrategy, updateOpenShortTradeMark } from "./shortStrategy.mjs";
+import { evaluateShortVariationStrategy } from "./shortVariations.mjs";
 import { NseMcpPoller } from "./nseMcp.mjs";
 import { HistorySyncManager } from "./historySync.mjs";
 
@@ -48,14 +50,16 @@ function buildDayPreload(tradeDate) {
   return { candlesBySymbol, quotesMap, availableDates, niftyBreadthByTime };
 }
 
+const ALERT_EVENT_TYPES = ["ENTRY_LONG", "TRAIL_UP", "ENTRY_SHORT", "TRAIL_DOWN", "EXIT"];
+
 function seedSeenAlerts() {
   const today = getISTToday();
   const preload = buildDayPreload(today);
   for (const v of VARIATIONS) {
     const st = evaluateState(today, "nifty500", v.id, preload);
-    for (const ev of st.events) {
-      if (["ENTRY_LONG", "TRAIL_UP", "EXIT"].includes(ev.type)) {
-        seenAlertKeys.add(`${today}:${v.id}:${ev.symbol}:${ev.type}:${ev.date}`);
+    for (const ev of [...(st.events || []), ...(st.shortEvents || [])]) {
+      if (ALERT_EVENT_TYPES.includes(ev.type)) {
+        seenAlertKeys.add(`${today}:${v.id}:${ev.side || "LONG"}:${ev.symbol}:${ev.type}:${ev.date}`);
       }
     }
   }
@@ -65,15 +69,17 @@ function checkAndBroadcastAlerts(tradeDate) {
   const preload = buildDayPreload(tradeDate);
   for (const v of VARIATIONS) {
     const st = evaluateState(tradeDate, "nifty500", v.id, preload);
-    for (const ev of st.events) {
-      if (!["ENTRY_LONG", "TRAIL_UP", "EXIT"].includes(ev.type)) continue;
-      const key = `${tradeDate}:${v.id}:${ev.symbol}:${ev.type}:${ev.date}`;
+    for (const ev of [...(st.events || []), ...(st.shortEvents || [])]) {
+      if (!ALERT_EVENT_TYPES.includes(ev.type)) continue;
+      const side = ev.side || (ev.type.includes("SHORT") || ev.type === "TRAIL_DOWN" ? "SHORT" : "LONG");
+      const key = `${tradeDate}:${v.id}:${side}:${ev.symbol}:${ev.type}:${ev.date}`;
       if (seenAlertKeys.has(key)) continue;
       seenAlertKeys.add(key);
       broadcastEvent("alert", {
         tradeDate,
         variationId: v.id,
         variationName: v.name,
+        side,
         symbol: ev.symbol,
         type: ev.type,
         date: ev.date,
@@ -252,9 +258,13 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
   const instrumentMap = new Map(catalog.instruments.map((i) => [i.symbol, i]));
 
   const phaseCounts = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  const shortPhaseCounts = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   const symbols = [];
+  const shortSymbols = [];
   const allTrades = [];
+  const allShortTrades = [];
   const recentEvents = [];
+  const recentShortEvents = [];
   let scannedCount = 0;
 
   for (const inst of instruments) {
@@ -264,7 +274,8 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
 
     if (bars.length === 0) {
       phaseCounts[0]++;
-      symbols.push({
+      shortPhaseCounts[0]++;
+      const emptyRow = {
         symbol: inst.symbol,
         kiteId: inst.kiteId,
         companyName: inst.companyName,
@@ -287,7 +298,9 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
         inTrade: false,
         traded: false,
         distToZonePct: null,
-      });
+      };
+      symbols.push(emptyRow);
+      shortSymbols.push({ ...emptyRow });
       continue;
     }
 
@@ -305,12 +318,29 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
             niftyBreadthByTime,
           });
 
-    // Apply live quote LTP to open trade if present
+    const shortRes =
+      variation.id === "original"
+        ? evaluateShortSymbolStrategy(inst.symbol, bars, {
+            config,
+            tickSize: inst.tickSize,
+          })
+        : evaluateShortVariationStrategy(inst.symbol, bars, {
+            variationId: variation.id,
+            config,
+            tickSize: inst.tickSize,
+            niftyBreadthByTime,
+          });
+
+    // Apply live quote LTP to open trades if present
     if (res.activeTrade && ltp !== null) {
       updateOpenTradeMark(res.activeTrade, ltp, effectiveConfig);
     }
+    if (shortRes.activeTrade && ltp !== null) {
+      updateOpenShortTradeMark(shortRes.activeTrade, ltp, effectiveConfig);
+    }
 
     phaseCounts[res.phase] = (phaseCounts[res.phase] || 0) + 1;
+    shortPhaseCounts[shortRes.phase] = (shortPhaseCounts[shortRes.phase] || 0) + 1;
 
     let distToZonePct = null;
     if (res.phase === 4 && res.zoneStart && ltp) {
@@ -344,9 +374,46 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
       activeTrade: res.activeTrade,
     });
 
+    shortSymbols.push({
+      symbol: inst.symbol,
+      kiteId: inst.kiteId,
+      companyName: inst.companyName,
+      industry: inst.industry,
+      isNifty50: inst.isNifty50,
+      tickSize: inst.tickSize,
+      candleCount: shortRes.candleCount,
+      lastBarTime: shortRes.lastBar?.date || null,
+      phase: shortRes.phase,
+      phaseLabel: shortRes.phaseLabel,
+      momHigh: shortRes.momHigh,
+      momLow: shortRes.momLow,
+      momBars: shortRes.momBars,
+      consBars: shortRes.consBars,
+      p1: shortRes.p1,
+      p2: shortRes.p2,
+      zoneStart: shortRes.zoneStart !== null ? Number(shortRes.zoneStart.toFixed(2)) : null,
+      zoneEnd: shortRes.zoneEnd !== null ? Number(shortRes.zoneEnd.toFixed(2)) : null,
+      zoneHit: shortRes.zoneHit,
+      inTrade: shortRes.inTrade,
+      traded: shortRes.traded,
+      ltp,
+      activeTrade: shortRes.activeTrade,
+    });
+
     for (const t of res.trades) {
       allTrades.push({
         ...t,
+        side: "LONG",
+        tradeDate,
+        companyName: inst.companyName,
+        industry: inst.industry,
+        tickSize: inst.tickSize,
+      });
+    }
+    for (const t of shortRes.trades) {
+      allShortTrades.push({
+        ...t,
+        side: "SHORT",
         tradeDate,
         companyName: inst.companyName,
         industry: inst.industry,
@@ -358,6 +425,17 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
       if (["ENTRY_LONG", "TRAIL_UP", "EXIT", "ZONE_HIT", "BREAKOUT"].includes(ev.type)) {
         recentEvents.push({
           tradeDate,
+          side: "LONG",
+          symbol: inst.symbol,
+          ...ev,
+        });
+      }
+    }
+    for (const ev of shortRes.events) {
+      if (["ENTRY_SHORT", "TRAIL_DOWN", "EXIT", "ZONE_HIT", "BREAKOUT"].includes(ev.type)) {
+        recentShortEvents.push({
+          tradeDate,
+          side: "SHORT",
           symbol: inst.symbol,
           ...ev,
         });
@@ -417,8 +495,13 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
     if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
     return String(b.entryTime).localeCompare(String(a.entryTime));
   });
+  allShortTrades.sort((a, b) => {
+    if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
+    return String(b.entryTime).localeCompare(String(a.entryTime));
+  });
 
   recentEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  recentShortEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
 
   const openTrades = allTrades.filter((t) => t.status === "OPEN");
   const closedTrades = allTrades.filter((t) => t.status === "CLOSED");
@@ -426,6 +509,13 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
   const realizedPnl = closedTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
   const unrealizedPnl = openTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
   const winners = closedTrades.filter((t) => t.netPnl > 0).length;
+
+  const sOpen = allShortTrades.filter((t) => t.status === "OPEN");
+  const sClosed = allShortTrades.filter((t) => t.status === "CLOSED");
+  const sNet = allShortTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const sReal = sClosed.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const sUnrl = sOpen.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const sWins = sClosed.filter((t) => t.netPnl > 0).length;
 
   const latestScan = db.getLatestScanRun(tradeDate);
   const availableDates = db.getAvailableDates();
@@ -453,9 +543,24 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
       realizedPnl: Number(realizedPnl.toFixed(2)),
       unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
     },
+    shortSummary: {
+      totalUniverse: instruments.length,
+      scannedCount,
+      phaseCounts: shortPhaseCounts,
+      totalShortTrades: allShortTrades.length,
+      openTradesCount: sOpen.length,
+      closedTradesCount: sClosed.length,
+      winnersCount: sWins,
+      netPnl: Number(sNet.toFixed(2)),
+      realizedPnl: Number(sReal.toFixed(2)),
+      unrealizedPnl: Number(sUnrl.toFixed(2)),
+    },
     trades: allTrades,
+    shortTrades: allShortTrades,
     events: recentEvents.slice(0, 100),
+    shortEvents: recentShortEvents.slice(0, 100),
     symbols,
+    shortSymbols,
   };
   stateCache.set(cacheKey, result);
   return result;
@@ -477,18 +582,27 @@ function evaluateAllDatesState(universe = "nifty500", variationId = "original") 
   const base = evaluateState(latestDate, universe, variation.id);
 
   const allTrades = [];
+  const allShortTrades = [];
   const allEvents = [];
+  const allShortEvents = [];
   for (const d of availableDates) {
     const dayState = d === latestDate ? base : evaluateState(d, universe, variation.id);
     allTrades.push(...dayState.trades);
+    allShortTrades.push(...(dayState.shortTrades || []));
     allEvents.push(...dayState.events);
+    allShortEvents.push(...(dayState.shortEvents || []));
   }
 
   allTrades.sort((a, b) => {
     if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
     return String(b.entryTime).localeCompare(String(a.entryTime));
   });
+  allShortTrades.sort((a, b) => {
+    if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
+    return String(b.entryTime).localeCompare(String(a.entryTime));
+  });
   allEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  allShortEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
 
   const openTrades = allTrades.filter((t) => t.status === "OPEN");
   const closedTrades = allTrades.filter((t) => t.status === "CLOSED");
@@ -496,6 +610,13 @@ function evaluateAllDatesState(universe = "nifty500", variationId = "original") 
   const realizedPnl = closedTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
   const unrealizedPnl = openTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
   const winners = closedTrades.filter((t) => t.netPnl > 0).length;
+
+  const sOpen = allShortTrades.filter((t) => t.status === "OPEN");
+  const sClosed = allShortTrades.filter((t) => t.status === "CLOSED");
+  const sNet = allShortTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const sReal = sClosed.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const sUnrl = sOpen.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+  const sWins = sClosed.filter((t) => t.netPnl > 0).length;
 
   const result = {
     ...base,
@@ -511,8 +632,21 @@ function evaluateAllDatesState(universe = "nifty500", variationId = "original") 
       realizedPnl: Number(realizedPnl.toFixed(2)),
       unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
     },
+    shortSummary: {
+      ...base.shortSummary,
+      daysCount: availableDates.length,
+      totalShortTrades: allShortTrades.length,
+      openTradesCount: sOpen.length,
+      closedTradesCount: sClosed.length,
+      winnersCount: sWins,
+      netPnl: Number(sNet.toFixed(2)),
+      realizedPnl: Number(sReal.toFixed(2)),
+      unrealizedPnl: Number(sUnrl.toFixed(2)),
+    },
     trades: allTrades,
+    shortTrades: allShortTrades,
     events: allEvents.slice(0, 150),
+    shortEvents: allShortEvents.slice(0, 150),
   };
   stateCache.set(cacheKey, result);
   return result;
@@ -674,7 +808,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       const allTrades = [];
+      const allShortTrades = [];
       const allEvents = [];
+      const allShortEvents = [];
       let baseState = null;
 
       for (let i = 0; i < availableDates.length; i++) {
@@ -684,13 +820,16 @@ const server = http.createServer(async (req, res) => {
         if (i === 0) {
           baseState = dayState;
           allTrades.push(...dayState.trades);
+          allShortTrades.push(...(dayState.shortTrades || []));
           allEvents.push(...dayState.events);
+          allShortEvents.push(...(dayState.shortEvents || []));
           writeChunk({
             type: "first",
             state: {
               ...dayState,
               tradeDate: "all",
               summary: { ...dayState.summary, daysCount: 1, totalDays: availableDates.length },
+              shortSummary: { ...dayState.shortSummary, daysCount: 1, totalDays: availableDates.length },
             },
             dayIndex: 1,
             totalDays: availableDates.length,
@@ -698,12 +837,16 @@ const server = http.createServer(async (req, res) => {
           });
         } else {
           allTrades.push(...dayState.trades);
+          allShortTrades.push(...(dayState.shortTrades || []));
           allEvents.push(...dayState.events);
+          allShortEvents.push(...(dayState.shortEvents || []));
           writeChunk({
             type: "day",
             chunkDate: d,
             trades: dayState.trades,
+            shortTrades: dayState.shortTrades || [],
             events: dayState.events,
+            shortEvents: dayState.shortEvents || [],
             dayIndex: i + 1,
             totalDays: availableDates.length,
           });
@@ -717,13 +860,25 @@ const server = http.createServer(async (req, res) => {
           if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
           return String(b.entryTime).localeCompare(String(a.entryTime));
         });
+        allShortTrades.sort((a, b) => {
+          if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
+          return String(b.entryTime).localeCompare(String(a.entryTime));
+        });
         allEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+        allShortEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
         const openTrades = allTrades.filter((t) => t.status === "OPEN");
         const closedTrades = allTrades.filter((t) => t.status === "CLOSED");
         const netPnl = allTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
         const realizedPnl = closedTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
         const unrealizedPnl = openTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
         const winners = closedTrades.filter((t) => t.netPnl > 0).length;
+
+        const sOpen = allShortTrades.filter((t) => t.status === "OPEN");
+        const sClosed = allShortTrades.filter((t) => t.status === "CLOSED");
+        const sNet = allShortTrades.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+        const sReal = sClosed.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+        const sUnrl = sOpen.reduce((acc, t) => acc + (t.netPnl || 0), 0);
+        const sWins = sClosed.filter((t) => t.netPnl > 0).length;
 
         stateCache.set(`all:${universe}:${variation.id}`, {
           ...baseState,
@@ -739,8 +894,21 @@ const server = http.createServer(async (req, res) => {
             realizedPnl: Number(realizedPnl.toFixed(2)),
             unrealizedPnl: Number(unrealizedPnl.toFixed(2)),
           },
+          shortSummary: {
+            ...baseState.shortSummary,
+            daysCount: availableDates.length,
+            totalShortTrades: allShortTrades.length,
+            openTradesCount: sOpen.length,
+            closedTradesCount: sClosed.length,
+            winnersCount: sWins,
+            netPnl: Number(sNet.toFixed(2)),
+            realizedPnl: Number(sReal.toFixed(2)),
+            unrealizedPnl: Number(sUnrl.toFixed(2)),
+          },
           trades: allTrades,
+          shortTrades: allShortTrades,
           events: allEvents.slice(0, 150),
+          shortEvents: allShortEvents.slice(0, 150),
         });
         writeChunk({ type: "done", totalDays: availableDates.length, cached: false });
       }
@@ -809,6 +977,7 @@ const server = http.createServer(async (req, res) => {
       const dates = db.getAvailableDates();
       const tradeDate = url.searchParams.get("date") || dates[0] || getISTToday();
       const variationId = url.searchParams.get("variation") || "original";
+      const side = (url.searchParams.get("side") || "long").toLowerCase() === "short" ? "SHORT" : "LONG";
       const variation = getVariation(variationId);
       const candles = db.getSymbolCandles(symbol, tradeDate);
       const inst = catalog.instruments.find((i) => i.symbol === symbol);
@@ -823,23 +992,37 @@ const server = http.createServer(async (req, res) => {
       }
 
       const evaluation =
-        variation.id === "original"
-          ? evaluateSymbolStrategy(symbol, candles, {
-              config,
-              tickSize: inst?.tickSize || 0.05,
-            })
-          : evaluateVariationStrategy(symbol, candles, {
-              variationId: variation.id,
-              config,
-              tickSize: inst?.tickSize || 0.05,
-              niftyBreadthByTime,
-            });
+        side === "SHORT"
+          ? variation.id === "original"
+            ? evaluateShortSymbolStrategy(symbol, candles, {
+                config,
+                tickSize: inst?.tickSize || 0.05,
+              })
+            : evaluateShortVariationStrategy(symbol, candles, {
+                variationId: variation.id,
+                config,
+                tickSize: inst?.tickSize || 0.05,
+                niftyBreadthByTime,
+              })
+          : variation.id === "original"
+            ? evaluateSymbolStrategy(symbol, candles, {
+                config,
+                tickSize: inst?.tickSize || 0.05,
+              })
+            : evaluateVariationStrategy(symbol, candles, {
+                variationId: variation.id,
+                config,
+                tickSize: inst?.tickSize || 0.05,
+                niftyBreadthByTime,
+              });
       const quote = db.getQuotesMap().get(symbol) || null;
       if (evaluation.activeTrade && quote?.last_price) {
-        updateOpenTradeMark(evaluation.activeTrade, quote.last_price, effectiveConfig);
+        if (side === "SHORT") updateOpenShortTradeMark(evaluation.activeTrade, quote.last_price, effectiveConfig);
+        else updateOpenTradeMark(evaluation.activeTrade, quote.last_price, effectiveConfig);
       }
       return sendJson(res, 200, {
         symbol,
+        side,
         tradeDate,
         variation,
         effectiveConfig,

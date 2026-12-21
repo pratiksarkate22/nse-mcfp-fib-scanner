@@ -28,10 +28,19 @@ const state = {
   lastWidgetSymbol: null,
   tradesLimit: PAGE_SIZE,
   scannerLimit: PAGE_SIZE,
+  shortTradesLimit: PAGE_SIZE,
+  shortScannerLimit: PAGE_SIZE,
+  selectedSide: "long",
+  shortPhaseTab: "active",
+  shortSearch: "",
   tradeFilters: {},
   scannerFilters: {},
+  shortTradeFilters: {},
+  shortScannerFilters: {},
   tradeSort: { col: null, dir: "desc" },
   scannerSort: { col: null, dir: "asc" },
+  shortTradeSort: { col: null, dir: "desc" },
+  shortScannerSort: { col: null, dir: "asc" },
 };
 
 let stateAbort = null;
@@ -108,6 +117,34 @@ const els = {
   emptyDbText: document.getElementById("emptyDbText"),
   bannerSync5dBtn: document.getElementById("bannerSync5dBtn"),
   bannerSync1mBtn: document.getElementById("bannerSync1mBtn"),
+  // Short side elements
+  kpiShorts: document.getElementById("kpiShorts"),
+  kpiShortsMeta: document.getElementById("kpiShortsMeta"),
+  kpiShortPnl: document.getElementById("kpiShortPnl"),
+  kpiShortPnlMeta: document.getElementById("kpiShortPnlMeta"),
+  kpiShortPhase4: document.getElementById("kpiShortPhase4"),
+  kpiShortPhase3: document.getElementById("kpiShortPhase3"),
+  kpiShortPhase12: document.getElementById("kpiShortPhase12"),
+  kpiShortPhase12Meta: document.getElementById("kpiShortPhase12Meta"),
+  kpiShortZoneHit: document.getElementById("kpiShortZoneHit"),
+  shortTradesBody: document.getElementById("shortTradesBody"),
+  shortTradesWrap: document.getElementById("shortTradesWrap"),
+  shortTradesSortRow: document.getElementById("shortTradesSortRow"),
+  shortTradesFilterRow: document.getElementById("shortTradesFilterRow"),
+  shortTradesFooter: document.getElementById("shortTradesFooter"),
+  shortTradesCountInfo: document.getElementById("shortTradesCountInfo"),
+  shortTradesMoreBtn: document.getElementById("shortTradesMoreBtn"),
+  clearShortTradeFiltersBtn: document.getElementById("clearShortTradeFiltersBtn"),
+  shortScannerBody: document.getElementById("shortScannerBody"),
+  shortScannerWrap: document.getElementById("shortScannerWrap"),
+  shortScannerSortRow: document.getElementById("shortScannerSortRow"),
+  shortScannerFilterRow: document.getElementById("shortScannerFilterRow"),
+  shortScannerFooter: document.getElementById("shortScannerFooter"),
+  shortScannerCountInfo: document.getElementById("shortScannerCountInfo"),
+  shortScannerMoreBtn: document.getElementById("shortScannerMoreBtn"),
+  clearShortScannerFiltersBtn: document.getElementById("clearShortScannerFiltersBtn"),
+  shortPhaseTabs: document.getElementById("shortPhaseTabs"),
+  shortSearchInput: document.getElementById("shortSearchInput"),
 };
 
 function fmtNum(n, d = 2) {
@@ -151,6 +188,22 @@ function recomputeSummaryFromTrades(d) {
   d.summary.realizedPnl = Number(realized.toFixed(2));
   d.summary.unrealizedPnl = Number(unrealized.toFixed(2));
   d.summary.netPnl = Number((realized + unrealized).toFixed(2));
+
+  if (d.shortSummary) {
+    const sTrades = d.shortTrades || [];
+    let sOpen = 0, sClosed = 0, sWin = 0, sReal = 0, sUnrl = 0;
+    for (const t of sTrades) {
+      if (t.status === "OPEN") { sOpen++; sUnrl += t.netPnl || 0; }
+      else { sClosed++; sReal += t.netPnl || 0; if ((t.netPnl || 0) > 0) sWin++; }
+    }
+    d.shortSummary.totalShortTrades = sTrades.length;
+    d.shortSummary.openTradesCount = sOpen;
+    d.shortSummary.closedTradesCount = sClosed;
+    d.shortSummary.winnersCount = sWin;
+    d.shortSummary.realizedPnl = Number(sReal.toFixed(2));
+    d.shortSummary.unrealizedPnl = Number(sUnrl.toFixed(2));
+    d.shortSummary.netPnl = Number((sReal + sUnrl).toFixed(2));
+  }
 }
 
 function updateStreamBadge(text, show = true) {
@@ -215,6 +268,7 @@ async function fetchState() {
             recomputeSummaryFromTrades(state.data);
             renderKpis();
             renderTrades();
+            renderShortTrades();
             if (!state.selectedSymbol) renderGlobalEvents();
           }
         });
@@ -242,11 +296,23 @@ async function fetchState() {
             }
           } else if (msg.type === "day" && state.data) {
             if (msg.trades?.length) state.data.trades.push(...msg.trades);
+            if (msg.shortTrades?.length) {
+              if (!state.data.shortTrades) state.data.shortTrades = [];
+              state.data.shortTrades.push(...msg.shortTrades);
+            }
             if (msg.events?.length) {
               state.data.events.push(...msg.events);
               if (state.data.events.length > 200) {
                 state.data.events.sort((a, b) => String(b.date).localeCompare(String(a.date)));
                 state.data.events.length = 150;
+              }
+            }
+            if (msg.shortEvents?.length) {
+              if (!state.data.shortEvents) state.data.shortEvents = [];
+              state.data.shortEvents.push(...msg.shortEvents);
+              if (state.data.shortEvents.length > 200) {
+                state.data.shortEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+                state.data.shortEvents.length = 150;
               }
             }
             state.data.summary.daysCount = msg.dayIndex;
@@ -258,11 +324,22 @@ async function fetchState() {
                 if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
                 return String(b.entryTime).localeCompare(String(a.entryTime));
               });
+              if (state.data.shortTrades) {
+                state.data.shortTrades.sort((a, b) => {
+                  if (a.status !== b.status) return a.status === "OPEN" ? -1 : 1;
+                  return String(b.entryTime).localeCompare(String(a.entryTime));
+                });
+              }
               state.data.events.sort((a, b) => String(b.date).localeCompare(String(a.date)));
               state.data.events = state.data.events.slice(0, 150);
+              if (state.data.shortEvents) {
+                state.data.shortEvents.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+                state.data.shortEvents = state.data.shortEvents.slice(0, 150);
+              }
               recomputeSummaryFromTrades(state.data);
               renderKpis();
               renderTrades();
+              renderShortTrades();
               if (!state.selectedSymbol) renderGlobalEvents();
             }
             updateStreamBadge("", false);
@@ -358,13 +435,31 @@ function renderKpis() {
   els.kpiLastSync.textContent = d.latestScan
     ? `Synced ${fmtTime(d.latestScan.created_at)} (${d.latestScan.source})`
     : "Waiting for NSE / Kite MCP feed";
+
+  // Short side KPIs
+  const ss = d.shortSummary;
+  if (ss && els.kpiShorts) {
+    els.kpiShorts.textContent = String(ss.totalShortTrades);
+    els.kpiShortsMeta.textContent = `${ss.openTradesCount} open • ${ss.closedTradesCount} closed (${ss.winnersCount} wins)`;
+    els.kpiShortPnl.textContent = `${ss.netPnl >= 0 ? "+" : ""}₹${fmtNum(ss.netPnl)}`;
+    els.kpiShortPnl.className = `kpi-value ${ss.netPnl > 0 ? "pos" : ss.netPnl < 0 ? "neg" : ""}`;
+    els.kpiShortPnlMeta.textContent = `Realized ₹${fmtNum(ss.realizedPnl)} • Unrl ₹${fmtNum(ss.unrealizedPnl)}`;
+    els.kpiShortPhase4.textContent = String(ss.phaseCounts?.[4] || 0);
+    els.kpiShortPhase3.textContent = String(ss.phaseCounts?.[3] || 0);
+    const sp1 = ss.phaseCounts?.[1] || 0;
+    const sp2 = ss.phaseCounts?.[2] || 0;
+    els.kpiShortPhase12.textContent = String(sp1 + sp2);
+    els.kpiShortPhase12Meta.textContent = `${sp1} down • ${sp2} cons`;
+    const sZh = (d.shortSymbols || []).filter((x) => x.zoneHit).length;
+    els.kpiShortZoneHit.textContent = String(sZh);
+  }
 }
 
-function updatePhaseTabCounts() {
-  const all = state.data?.symbols || [];
+function updateTabCountsFor(tabGroupEl, rows) {
+  if (!tabGroupEl) return;
   let active = 0, zoneHit = 0, scanned = 0;
   const byP = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-  for (const s of all) {
+  for (const s of rows) {
     if (s.candleCount > 0) scanned++;
     if (s.inTrade || (s.phase >= 1 && s.phase <= 4)) active++;
     if (s.zoneHit) zoneHit++;
@@ -379,12 +474,17 @@ function updatePhaseTabCounts() {
     2: `Phase 2 (${byP[2]})`,
     1: `Phase 1 (${byP[1]})`,
     5: `Phase 5 (${byP[5]})`,
-    all: `All (${all.length})`,
+    all: `All (${rows.length})`,
   };
-  for (const btn of els.phaseTabs.querySelectorAll(".tab[data-phase]")) {
+  for (const btn of tabGroupEl.querySelectorAll(".tab[data-phase]")) {
     const key = btn.dataset.phase;
     if (labels[key]) btn.textContent = labels[key];
   }
+}
+
+function updatePhaseTabCounts() {
+  updateTabCountsFor(els.phaseTabs, state.data?.symbols || []);
+  updateTabCountsFor(els.shortPhaseTabs, state.data?.shortSymbols || []);
 }
 
 function renderEmptyDbBanner() {
@@ -429,6 +529,8 @@ function renderAll() {
   renderNseMcpStatus(d.nseMcp);
   renderTrades();
   renderScanner();
+  renderShortTrades();
+  renderShortScanner();
   if (!state.selectedSymbol) renderGlobalEvents();
 }
 
@@ -703,21 +805,30 @@ function renderGlobalEvents() {
 
 function highlightSelectedRows() {
   const showFullDate = state.data?.tradeDate === "all";
-  for (const row of els.tradesBody.querySelectorAll("tr.selected")) row.classList.remove("selected");
-  for (const row of els.scannerBody.querySelectorAll("tr.selected")) row.classList.remove("selected");
-  if (!state.selectedSymbol) return;
-  for (const row of els.tradesBody.querySelectorAll(`tr[data-symbol="${CSS.escape(state.selectedSymbol)}"]`)) {
-    if (!showFullDate || row.dataset.date === state.selectedSymbolDate) row.classList.add("selected");
+  for (const tbody of [els.tradesBody, els.scannerBody, els.shortTradesBody, els.shortScannerBody]) {
+    if (!tbody) continue;
+    for (const row of tbody.querySelectorAll("tr.selected")) row.classList.remove("selected");
   }
-  const sr = els.scannerBody.querySelector(`tr[data-symbol="${CSS.escape(state.selectedSymbol)}"]`);
+  if (!state.selectedSymbol) return;
+  const esc = CSS.escape(state.selectedSymbol);
+  const tBody = state.selectedSide === "short" ? els.shortTradesBody : els.tradesBody;
+  const sBody = state.selectedSide === "short" ? els.shortScannerBody : els.scannerBody;
+  if (tBody) {
+    for (const row of tBody.querySelectorAll(`tr[data-symbol="${esc}"]`)) {
+      if (!showFullDate || row.dataset.date === state.selectedSymbolDate) row.classList.add("selected");
+    }
+  }
+  const sr = sBody?.querySelector(`tr[data-symbol="${esc}"]`);
   if (sr) sr.classList.add("selected");
 }
 
-async function selectSymbol(symbol, scrollIntoView = false, tradeDateOverride = null) {
+async function selectSymbol(symbol, scrollIntoView = false, tradeDateOverride = null, sideOverride = null) {
   if (symbolAbort) symbolAbort.abort();
   const ac = new AbortController();
   symbolAbort = ac;
 
+  const side = (sideOverride || state.selectedSide || "long").toLowerCase() === "short" ? "short" : "long";
+  state.selectedSide = side;
   state.selectedSymbol = symbol;
   const resolvedDate =
     tradeDateOverride ||
@@ -727,9 +838,9 @@ async function selectSymbol(symbol, scrollIntoView = false, tradeDateOverride = 
   if (scrollIntoView) {
     document.getElementById("inspectorSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
-  els.chartMeta.textContent = `Loading ${symbol} (${resolvedDate})...`;
+  els.chartMeta.textContent = `Loading ${symbol} [${side.toUpperCase()}] (${resolvedDate})...`;
 
-  const params = new URLSearchParams({ variation: state.variation });
+  const params = new URLSearchParams({ variation: state.variation, side });
   if (resolvedDate) params.set("date", resolvedDate);
   let detail;
   try {
@@ -744,7 +855,8 @@ async function selectSymbol(symbol, scrollIntoView = false, tradeDateOverride = 
   state.symbolDetail = detail;
 
   const ev = detail.evaluation;
-  els.chartTitle.textContent = `${detail.symbol} — 5m (${detail.tradeDate})`;
+  const sideLabel = (detail.side || side).toUpperCase();
+  els.chartTitle.innerHTML = `${detail.symbol} <span class="side-badge ${sideLabel === "SHORT" ? "side-short" : "side-long"}">${sideLabel}</span> — 5m (${detail.tradeDate})`;
   els.chartMeta.textContent =
     `Phase ${ev.phase} (${ev.phaseLabel}) • Tick ₹${ev.tickSize} • P1: ${fmtNum(ev.p1)} • P2: ${fmtNum(ev.p2)}`;
 
@@ -1217,8 +1329,13 @@ function drawChart(detail) {
   }
   if (ev.phase === 4 && ev.p1 != null && ev.p2 != null) {
     const cfg = detail.effectiveConfig || state.data?.effectiveConfig || state.data?.config || { zoneStartFib: 0.5, zoneEndFib: 0.786 };
-    const zTop = ev.p2 - cfg.zoneStartFib * (ev.p2 - ev.p1);
-    const zBot = ev.p2 - cfg.zoneEndFib * (ev.p2 - ev.p1);
+    const isShort = (detail.side || ev.side) === "SHORT";
+    const zTop = isShort
+      ? ev.p2 + cfg.zoneStartFib * (ev.p1 - ev.p2)
+      : ev.p2 - cfg.zoneStartFib * (ev.p2 - ev.p1);
+    const zBot = isShort
+      ? ev.p2 + cfg.zoneEndFib * (ev.p1 - ev.p2)
+      : ev.p2 - cfg.zoneEndFib * (ev.p2 - ev.p1);
     addLevelLine(zTop, "#f59e0b", String(cfg.zoneStartFib), LineStyle.Dotted);
     addLevelLine(zBot, "#06b6d4", String(cfg.zoneEndFib), LineStyle.Dotted);
   }
@@ -1229,13 +1346,24 @@ function drawChart(detail) {
     const t = indexToTime.get(item.barIndex) ?? toEpochSec(item.date);
     if (!t || !tvChart.barByTime.has(t)) continue;
     if (item.type === "BREAKOUT") {
-      markerRows.push({ time: t, position: "belowBar", color: "#06b6d4", shape: "arrowUp", text: "BO" });
+      const isShort = item.side === "SHORT" || (detail.side === "SHORT");
+      markerRows.push({
+        time: t,
+        position: isShort ? "aboveBar" : "belowBar",
+        color: "#06b6d4",
+        shape: isShort ? "arrowDown" : "arrowUp",
+        text: isShort ? "BD" : "BO",
+      });
     } else if (item.type === "ZONE_HIT") {
       markerRows.push({ time: t, position: "belowBar", color: "#f59e0b", shape: "circle", text: "Fib" });
     } else if (item.type === "ENTRY_LONG") {
       markerRows.push({ time: t, position: "belowBar", color: "#3b82f6", shape: "arrowUp", text: "LONG" });
+    } else if (item.type === "ENTRY_SHORT") {
+      markerRows.push({ time: t, position: "aboveBar", color: "#ef4444", shape: "arrowDown", text: "SHORT" });
     } else if (item.type === "TRAIL_UP" || item.type === "SL_TRAIL") {
       markerRows.push({ time: t, position: "belowBar", color: "#fb923c", shape: "circle", text: "SL↑" });
+    } else if (item.type === "TRAIL_DOWN") {
+      markerRows.push({ time: t, position: "aboveBar", color: "#fb923c", shape: "circle", text: "SL↓" });
     } else if (item.type === "EXIT") {
       const win = !/Net PnL:\s*Rs\s*-/i.test(item.detail || "");
       markerRows.push({
@@ -1250,7 +1378,7 @@ function drawChart(detail) {
   markerRows.sort((a, b) => a.time - b.time);
   tvChart.markersPlugin.setMarkers(markerRows);
 
-  const viewKey = `${detail.symbol}|${detail.tradeDate}`;
+  const viewKey = `${detail.symbol}|${detail.tradeDate}|${detail.side || "LONG"}`;
   if (tvChart.lastRenderedKey !== viewKey) {
     tvChart.lastRenderedKey = viewKey;
     chart.timeScale().fitContent();
@@ -1335,7 +1463,17 @@ function playAlertTone(type) {
 function showAlertToast(al) {
   const el = document.createElement("div");
   el.className = `toast ${al.type || "ENTRY_LONG"}`;
-  const label = al.type === "ENTRY_LONG" ? "NEW LONG ENTRY" : al.type === "TRAIL_UP" ? "TRAILING SL UP" : "TRADE EXIT";
+  const label =
+    al.type === "ENTRY_LONG"
+      ? "NEW LONG ENTRY"
+      : al.type === "ENTRY_SHORT"
+        ? "NEW SHORT ENTRY"
+        : al.type === "TRAIL_UP"
+          ? "TRAILING SL UP"
+          : al.type === "TRAIL_DOWN"
+            ? "TRAILING SL DOWN"
+            : "TRADE EXIT";
+  const side = al.side || (al.type === "ENTRY_SHORT" || al.type === "TRAIL_DOWN" ? "short" : "long");
   const varTag = al.variationName ? ` <span class="hint">[${al.variationName}]</span>` : "";
   el.innerHTML = `
     <div class="toast-title">
@@ -1349,9 +1487,10 @@ function showAlertToast(al) {
       state.variation = al.variationId;
       state.selectedSymbol = al.symbol;
       state.selectedSymbolDate = al.tradeDate || null;
+      state.selectedSide = side.toLowerCase();
       fetchState();
     } else {
-      selectSymbol(al.symbol, true, al.tradeDate || null);
+      selectSymbol(al.symbol, true, al.tradeDate || null, side.toLowerCase());
     }
     el.remove();
   });
@@ -1363,7 +1502,16 @@ function fireTradeAlert(al) {
   showAlertToast(al);
   playAlertTone(al.type);
   if (state.alertsEnabled && "Notification" in window && Notification.permission === "granted") {
-    const label = al.type === "ENTRY_LONG" ? "LONG Entry" : al.type === "TRAIL_UP" ? "Trailing SL" : "Trade Exit";
+    const label =
+      al.type === "ENTRY_LONG"
+        ? "LONG Entry"
+        : al.type === "ENTRY_SHORT"
+          ? "SHORT Entry"
+          : al.type === "TRAIL_UP"
+            ? "Trailing SL Up"
+            : al.type === "TRAIL_DOWN"
+              ? "Trailing SL Down"
+              : "Trade Exit";
     const prefix = al.variationName ? `[${al.variationName}] ` : "";
     new Notification(`${prefix}${al.symbol} — ${label}`, { body: al.detail || "" });
   }
@@ -1446,12 +1594,294 @@ els.searchInput.addEventListener("input", () => {
 els.tradesBody.addEventListener("click", (e) => {
   const row = e.target.closest("tr[data-symbol]");
   if (!row) return;
-  selectSymbol(row.dataset.symbol, true, row.dataset.date || null);
+  selectSymbol(row.dataset.symbol, true, row.dataset.date || null, "long");
 });
 els.scannerBody.addEventListener("click", (e) => {
   const row = e.target.closest("tr[data-symbol]");
   if (!row) return;
-  selectSymbol(row.dataset.symbol, true);
+  selectSymbol(row.dataset.symbol, true, null, "long");
+});
+
+function renderShortTrades() {
+  if (!els.shortTradesBody) return;
+  const raw = state.data?.shortTrades || [];
+  const f = state.shortTradeFilters;
+  els.clearShortTradeFiltersBtn?.classList.toggle("hidden", !hasActiveFilters(f));
+  updateSortIndicators(els.shortTradesSortRow, state.shortTradeSort);
+
+  let filtered = raw.filter((t) => {
+    if (f.symbol && !t.symbol.toLowerCase().includes(f.symbol.toLowerCase())) return false;
+    if (f.entryTime && !fmtDateTime(t.entryTime).toLowerCase().includes(f.entryTime.toLowerCase())) return false;
+    if (f.minQty && t.qty < Number(f.minQty)) return false;
+    if (f.minEntry && t.entryPrice < Number(f.minEntry)) return false;
+    if (f.fibSL && !String(t.fibSLRatio ?? "raw").toLowerCase().includes(f.fibSL.toLowerCase())) return false;
+    if (f.trailed === "yes" && !(t.slPrice < t.initialSL)) return false;
+    if (f.trailed === "no" && t.slPrice < t.initialSL) return false;
+    const curPrice = t.status === "OPEN" ? t.ltp ?? t.entryPrice : t.exitPrice;
+    if (f.minExit && (curPrice ?? -Infinity) < Number(f.minExit)) return false;
+    if (f.minR && (t.achievedR ?? -Infinity) < Number(f.minR)) return false;
+    if (f.pnlSign === "win" && !(t.netPnl > 0)) return false;
+    if (f.pnlSign === "loss" && t.netPnl > 0) return false;
+    if (f.status) {
+      if (f.status === "OPEN" && t.status !== "OPEN") return false;
+      if (f.status !== "OPEN" && t.exitReason !== f.status) return false;
+    }
+    return true;
+  });
+
+  if (state.shortTradeSort.col) {
+    const { col, dir } = state.shortTradeSort;
+    filtered = [...filtered].sort((a, b) => {
+      const av = col === "exitPrice" ? (a.status === "OPEN" ? a.ltp ?? a.entryPrice : a.exitPrice) : a[col];
+      const bv = col === "exitPrice" ? (b.status === "OPEN" ? b.ltp ?? b.entryPrice : b.exitPrice) : b[col];
+      return compareValues(av, bv, dir);
+    });
+  }
+
+  if (filtered.length === 0) {
+    els.shortTradesBody.innerHTML = `<tr><td colspan="10" class="empty-cell">No Short trades match current filter for ${state.data?.tradeDate || "today"}.</td></tr>`;
+    els.shortTradesFooter?.classList.add("hidden");
+    return;
+  }
+
+  const shown = filtered.slice(0, state.shortTradesLimit);
+  const showFullDate = state.data?.tradeDate === "all";
+  els.shortTradesBody.innerHTML = shown
+    .map((t) => {
+      const isOpen = t.status === "OPEN";
+      const curPrice = isOpen ? t.ltp ?? t.entryPrice : t.exitPrice;
+      const rText = isOpen
+        ? `${fmtNum(t.liveR ?? 0)}R (max ${fmtNum(t.achievedR)}R${t.lockedR !== null ? ` / lock ${t.lockedR}R` : ""})`
+        : `max ${fmtNum(t.achievedR)}R${t.lockedR !== null ? ` / lock ${t.lockedR}R` : ""}`;
+      const pnlClass = t.netPnl > 0 ? "pos" : t.netPnl < 0 ? "neg" : "";
+      const slMoved = t.slPrice < t.initialSL;
+      const selectedClass = state.selectedSide === "short" && state.selectedSymbol === t.symbol && (!showFullDate || state.selectedSymbolDate === t.tradeDate) ? "selected" : "";
+
+      return `
+        <tr data-symbol="${t.symbol}" data-date="${t.tradeDate || ""}" class="${selectedClass}">
+          <td class="sym-cell">${t.symbol}</td>
+          <td>${showFullDate ? fmtDateTime(t.entryTime) : fmtTime(t.entryTime)}</td>
+          <td>${t.qty}</td>
+          <td>${fmtNum(t.entryPrice)}</td>
+          <td>${fmtNum(t.initialSL)} <span class="hint">(${t.fibSLRatio ?? "raw"})</span></td>
+          <td class="${slMoved ? "pos" : ""}">${fmtNum(t.slPrice)}</td>
+          <td>${fmtNum(curPrice)}</td>
+          <td>${rText}</td>
+          <td class="${pnlClass}">${t.netPnl >= 0 ? "+" : ""}₹${fmtNum(t.netPnl)}</td>
+          <td>
+            <span class="pill ${isOpen ? "pill-open-short" : "pill-closed"}">
+              ${isOpen ? "OPEN SHORT" : t.exitReason || "CLOSED"}
+            </span>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  const remaining = filtered.length - shown.length;
+  if (remaining > 0) {
+    els.shortTradesFooter?.classList.remove("hidden");
+    els.shortTradesCountInfo.textContent = `Showing ${shown.length} of ${filtered.length} short trades`;
+    els.shortTradesMoreBtn.textContent = `Load more (${remaining} left)`;
+    els.shortTradesMoreBtn?.classList.remove("hidden");
+  } else {
+    els.shortTradesFooter?.classList.toggle("hidden", filtered.length <= PAGE_SIZE);
+    if (els.shortTradesCountInfo) els.shortTradesCountInfo.textContent = `Showing all ${filtered.length} short trades`;
+    els.shortTradesMoreBtn?.classList.add("hidden");
+  }
+}
+
+function renderShortScanner() {
+  if (!els.shortScannerBody) return;
+  const all = state.data?.shortSymbols || [];
+  const q = state.shortSearch.trim().toLowerCase();
+  const f = state.shortScannerFilters;
+  els.clearShortScannerFiltersBtn?.classList.toggle("hidden", !hasActiveFilters(f) && !q);
+  updateSortIndicators(els.shortScannerSortRow, state.shortScannerSort);
+
+  let filtered = all.filter((s) => {
+    if (state.shortPhaseTab === "active") {
+      if (!(s.inTrade || (s.phase >= 1 && s.phase <= 4))) return false;
+    } else if (state.shortPhaseTab === "zone_hit") {
+      if (!s.zoneHit) return false;
+    } else if (state.shortPhaseTab === "scanned") {
+      if (s.candleCount <= 0) return false;
+    } else if (state.shortPhaseTab !== "all") {
+      if (s.phase !== Number(state.shortPhaseTab)) return false;
+    }
+    if (q) {
+      const hay = `${s.symbol} ${s.companyName} ${s.industry}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (f.symbol && !s.symbol.toLowerCase().includes(f.symbol.toLowerCase())) return false;
+    if (f.industry && !(s.industry || "").toLowerCase().includes(f.industry.toLowerCase())) return false;
+    if (f.phase !== undefined && f.phase !== "" && s.phase !== Number(f.phase)) return false;
+    if (f.minBars && s.candleCount < Number(f.minBars)) return false;
+    if (f.hasMom) {
+      const momTxt = s.momLow !== null && s.momHigh !== null ? `${s.momLow}-${s.momHigh}` : "";
+      if (!momTxt.includes(f.hasMom)) return false;
+    }
+    if (f.minP1 && (s.p1 === null || s.p1 < Number(f.minP1))) return false;
+    if (f.minP2 && (s.p2 === null || s.p2 < Number(f.minP2))) return false;
+    if (f.zoneHit === "yes" && !s.zoneHit) return false;
+    if (f.zoneHit === "no" && s.zoneHit) return false;
+    if (f.minLtp && (s.ltp === null || s.ltp < Number(f.minLtp))) return false;
+    if (f.stateFilter === "in_trade" && !s.inTrade) return false;
+    if (f.stateFilter === "zone_hit" && !s.zoneHit) return false;
+    if (f.stateFilter === "traded" && !s.traded) return false;
+    if (f.stateFilter === "no_bars" && s.candleCount > 0) return false;
+    return true;
+  });
+
+  if (state.shortScannerSort.col) {
+    const { col, dir } = state.shortScannerSort;
+    filtered = [...filtered].sort((a, b) => {
+      if (col === "stateSort") {
+        const score = (x) => (x.inTrade ? 4 : x.zoneHit && x.phase === 4 ? 3 : x.traded ? 2 : x.zoneHit ? 1 : 0);
+        return compareValues(score(a), score(b), dir);
+      }
+      return compareValues(a[col], b[col], dir);
+    });
+  } else {
+    const phaseOrder = { 4: 1, 3: 2, 2: 3, 1: 4, 5: 5, 0: 6 };
+    filtered.sort((a, b) => {
+      if (a.inTrade !== b.inTrade) return a.inTrade ? -1 : 1;
+      const azh = a.phase === 4 && a.zoneHit;
+      const bzh = b.phase === 4 && b.zoneHit;
+      if (azh !== bzh) return azh ? -1 : 1;
+      const pa = phaseOrder[a.phase] ?? 9;
+      const pb = phaseOrder[b.phase] ?? 9;
+      if (pa !== pb) return pa - pb;
+      if (a.zoneHit !== b.zoneHit) return a.zoneHit ? -1 : 1;
+      return a.symbol.localeCompare(b.symbol);
+    });
+  }
+
+  const shown = filtered.slice(0, state.shortScannerLimit);
+  if (shown.length === 0) {
+    els.shortScannerBody.innerHTML = `<tr><td colspan="10" class="empty-cell">No short symbols match current filter.</td></tr>`;
+    els.shortScannerFooter?.classList.add("hidden");
+    return;
+  }
+
+  els.shortScannerBody.innerHTML = shown
+    .map((s) => {
+      const momRange = s.momLow !== null && s.momHigh !== null ? `${fmtNum(s.momLow)}–${fmtNum(s.momHigh)}` : "—";
+      const zoneRange = s.zoneStart !== null && s.zoneEnd !== null ? `${fmtNum(s.zoneStart)}–${fmtNum(s.zoneEnd)}` : "—";
+      let stateTxt = s.lastBarTime ? `Bar ${fmtTime(s.lastBarTime)}` : "No bars";
+      if (s.inTrade) stateTxt = `IN SHORT TRADE`;
+      else if (s.traded) stateTxt = `Shorted today${s.zoneHit ? ' <span class="zone-hit-tag">ZH</span>' : ""}`;
+      else if (s.zoneHit && s.phase === 4) stateTxt = `Zone Hit! Watching red candle`;
+      else if (s.zoneHit) stateTxt = `Zone Hit (Closed)`;
+
+      return `
+        <tr data-symbol="${s.symbol}" class="${state.selectedSide === "short" && state.selectedSymbol === s.symbol ? "selected" : ""}">
+          <td class="sym-cell">${s.symbol}${s.isNifty50 ? '<span class="n50-tag">N50</span>' : ""}</td>
+          <td class="text-col">${s.industry}</td>
+          <td><span class="pill pill-p${s.phase}">P${s.phase}: ${s.phaseLabel}</span></td>
+          <td>${s.candleCount}</td>
+          <td>${momRange}</td>
+          <td>${fmtNum(s.p1)}</td>
+          <td>${fmtNum(s.p2)}</td>
+          <td>${zoneRange}</td>
+          <td>${fmtNum(s.ltp)}</td>
+          <td class="text-col">${stateTxt}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  const remaining = filtered.length - shown.length;
+  if (remaining > 0) {
+    els.shortScannerFooter?.classList.remove("hidden");
+    els.shortScannerCountInfo.textContent = `Showing ${shown.length} of ${filtered.length} short symbols`;
+    els.shortScannerMoreBtn.textContent = `Load more (${remaining} left)`;
+    els.shortScannerMoreBtn?.classList.remove("hidden");
+  } else {
+    els.shortScannerFooter?.classList.toggle("hidden", filtered.length <= PAGE_SIZE);
+    if (els.shortScannerCountInfo) els.shortScannerCountInfo.textContent = `Showing all ${filtered.length} short symbols`;
+    els.shortScannerMoreBtn?.classList.add("hidden");
+  }
+}
+
+els.shortTradesBody?.addEventListener("click", (e) => {
+  const row = e.target.closest("tr[data-symbol]");
+  if (!row) return;
+  selectSymbol(row.dataset.symbol, true, row.dataset.date || null, "short");
+});
+els.shortScannerBody?.addEventListener("click", (e) => {
+  const row = e.target.closest("tr[data-symbol]");
+  if (!row) return;
+  selectSymbol(row.dataset.symbol, true, null, "short");
+});
+els.shortSearchInput?.addEventListener("input", () => {
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => {
+    state.shortSearch = els.shortSearchInput.value;
+    state.shortScannerLimit = PAGE_SIZE;
+    renderShortScanner();
+  }, 120);
+});
+els.shortPhaseTabs?.addEventListener("click", (e) => {
+  const btn = e.target.closest(".tab");
+  if (!btn) return;
+  for (const t of els.shortPhaseTabs.querySelectorAll(".tab")) t.classList.remove("active");
+  btn.classList.add("active");
+  state.shortPhaseTab = btn.dataset.phase;
+  state.shortScannerLimit = PAGE_SIZE;
+  renderShortScanner();
+});
+els.shortTradesSortRow?.addEventListener("click", (e) => {
+  const th = e.target.closest("th.sortable[data-sort]");
+  if (!th) return;
+  const col = th.dataset.sort;
+  state.shortTradeSort = { col, dir: state.shortTradeSort.col === col && state.shortTradeSort.dir === "desc" ? "asc" : "desc" };
+  renderShortTrades();
+});
+els.shortScannerSortRow?.addEventListener("click", (e) => {
+  const th = e.target.closest("th.sortable[data-sort]");
+  if (!th) return;
+  const col = th.dataset.sort;
+  state.shortScannerSort = { col, dir: state.shortScannerSort.col === col && state.shortScannerSort.dir === "asc" ? "desc" : "asc" };
+  renderShortScanner();
+});
+els.clearShortTradeFiltersBtn?.addEventListener("click", () => {
+  state.shortTradeFilters = {};
+  state.shortTradesLimit = PAGE_SIZE;
+  for (const el of els.shortTradesFilterRow?.querySelectorAll(".col-filter") || []) el.value = "";
+  renderShortTrades();
+});
+els.clearShortScannerFiltersBtn?.addEventListener("click", () => {
+  state.shortScannerFilters = {};
+  state.shortSearch = "";
+  state.shortScannerLimit = PAGE_SIZE;
+  if (els.shortSearchInput) els.shortSearchInput.value = "";
+  for (const el of els.shortScannerFilterRow?.querySelectorAll(".col-filter") || []) el.value = "";
+  renderShortScanner();
+});
+els.shortTradesMoreBtn?.addEventListener("click", () => {
+  state.shortTradesLimit += PAGE_SIZE;
+  renderShortTrades();
+});
+els.shortScannerMoreBtn?.addEventListener("click", () => {
+  state.shortScannerLimit += PAGE_SIZE;
+  renderShortScanner();
+});
+els.shortTradesWrap?.addEventListener("scroll", () => {
+  if (els.shortTradesWrap.scrollTop + els.shortTradesWrap.clientHeight >= els.shortTradesWrap.scrollHeight - 40) {
+    if (!els.shortTradesMoreBtn?.classList.contains("hidden")) {
+      state.shortTradesLimit += PAGE_SIZE;
+      renderShortTrades();
+    }
+  }
+});
+els.shortScannerWrap?.addEventListener("scroll", () => {
+  if (els.shortScannerWrap.scrollTop + els.shortScannerWrap.clientHeight >= els.shortScannerWrap.scrollHeight - 40) {
+    if (!els.shortScannerMoreBtn?.classList.contains("hidden")) {
+      state.shortScannerLimit += PAGE_SIZE;
+      renderShortScanner();
+    }
+  }
 });
 
 // Column sorting
@@ -1498,6 +1928,8 @@ function bindFilterRow(rowEl, filterObj, renderFn, limitKey) {
 }
 bindFilterRow(els.tradesFilterRow, state.tradeFilters, renderTrades, "tradesLimit");
 bindFilterRow(els.scannerFilterRow, state.scannerFilters, renderScanner, "scannerLimit");
+bindFilterRow(els.shortTradesFilterRow, state.shortTradeFilters, renderShortTrades, "shortTradesLimit");
+bindFilterRow(els.shortScannerFilterRow, state.shortScannerFilters, renderShortScanner, "shortScannerLimit");
 
 els.clearTradeFiltersBtn?.addEventListener("click", () => {
   state.tradeFilters = {};
