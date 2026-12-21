@@ -5,7 +5,9 @@ Full-stack local web dashboard and 1:1 Pine Script v6 strategy engine for **NSE 
 ## Features
 
 - **Exact Original Strategy (`src/strategy.mjs`)**: 1:1 JavaScript port of the Pine Script v6 state machine (`Phase 0–5`), Fib SL snapping, risk-per-trade quantity sizing (0.03% brokerage + 1-tick slippage using per-stock `tickSize`), Dynamic R-Multiple Trailing Stop (`1.5R -> 0R`, `2R+ -> floor(R)-1`), and `15:00 IST` intraday square-off.
-- **6 Strategy Variation Tabs (`src/variations.mjs`)**: All variations run **simultaneously live** against the shared 5m candle DB with per-variation alerts, rules card, and 22-day metrics while keeping `Original (Pine 1:1)` untouched:
+- **Exact Inverse Short Strategy (`src/shortStrategy.mjs` & `src/shortVariations.mjs`)**: Dedicated SHORT-side section (`Down Momentum` → `Consolidation` → `P1 Breakdown` → `Fib Bounce Zone` → bearish close entry with Fib SL snapped **above** entry and Dynamic R-trail **down**), mirroring all 6 variations (including **Evening Star ~0.786**).
+- **Separate Long & Short Dashboard Sections**: Dedicated KPIs, trade blotters (`Trades Taken Long` / `Trades Taken Short`), independent scanners with `Zone Hit` tabs, column filters, sorting, lazy pagination, and unified Long + Short signal feed & live alerts.
+- **6 Strategy Variation Tabs (`src/variations.mjs`)**: All variations run **simultaneously live** (Long + Short) against the shared 5m candle DB with per-variation alerts, rules card, and verified Long/Short reference metrics while keeping `Original (Pine 1:1)` untouched:
   - `Original (Pine 1:1)` — unmodified baseline
   - `Top Risk-Adj` — `minConsBars=3`, `lastEntry=10:30`, `Leg% <= 1.5%`, `Nifty50 Breadth >= 50%`
   - `Tight Morning` — `minConsBars=2`, Fib Zone `0.382–0.618`, `lastEntry=10:00`
@@ -13,7 +15,7 @@ Full-stack local web dashboard and 1:1 Pine Script v6 strategy engine for **NSE 
   - `Balanced` — `minConsBars=2`, `maxConsRetr=0.50`, Fib Zone `0.382–0.618`, `lastEntry=10:30`
   - `Morning Star ~0.786` — 3-bar Morning Star reversal in `0.618–0.880` retracement band with Star-low SL
 - **Split Live & Historic Data Sources**:
-  - **Current Date (`todayIST`)**: Official public **NSE CM Market Live MCP** (`https://mcp.nseindia.in/cmmkt/mcp`, no auth required) polling all 500 Nifty 500 stocks in ~1–2s and building 5m OHLC bars during `09:15–15:29 IST` (`source = 'nse-mcp'`).
+  - **Current Date (`todayIST`)**: Official public **NSE CM Market Live MCP** (`https://mcp.nseindia.in/cmmkt/mcp`, no auth required) polling all 500 Nifty 500 stocks in ~1–2s and building 5m OHLC bars during `09:15–15:29 IST` (`source = 'nse-mcp'`). Starting mid-session after `09:20 IST` automatically backfills missing `09:15 → now` 5m candles via Yahoo Finance (`range=1d`, `skipExisting=true`) while preserving live `nse-mcp`/`kite` bars and merging same-bucket live pseudo-ticks.
   - **Historic Dates (`< todayIST`)**: Parallel **Yahoo Finance 5m** chart sync (`5D` / `1M` buttons) tagged `source = 'yahoo'` with `excludeToday = true` and `skipExisting = true`.
   - **Kite MCP Support**: Optional exact 5m candle ingestion via `POST /api/ingest` or `scripts/ingest_from_transcript.mjs` (`source = 'kite'` rows are preserved).
 - **Interactive TradingView Charts**: Local **TradingView Lightweight Charts v5** (`Strategy Chart (TV)`) with P1, P2, shaded Fib zone box, Entry, Dynamic Trailing SL, volume histogram, and `BO` / `Fib` / `LONG` / `SL↑` / `EXIT` markers, plus a toggleable **TradingView Widget** tab (`NSE:<SYMBOL>`).
@@ -30,8 +32,10 @@ Full-stack local web dashboard and 1:1 Pine Script v6 strategy engine for **NSE 
 ```text
 src/
   server.mjs        # Zero-framework HTTP + SSE + NDJSON streaming server
-  strategy.mjs      # Exact 1:1 Pine Script v6 MCFP FibSL engine (untouched)
-  variations.mjs    # 6 live strategy variations + Morning Star ~0.786 evaluator
+  strategy.mjs      # Exact 1:1 Pine Script v6 MCFP FibSL LONG engine (untouched)
+  shortStrategy.mjs # Exact 1:1 inverse MCFP FibSL SHORT engine
+  variations.mjs    # 6 live LONG variations + Morning Star ~0.786 evaluator
+  shortVariations.mjs # 6 live SHORT variations + Evening Star ~0.786 evaluator
   db.mjs            # Built-in node:sqlite persistence (data/scanner.db)
   nseMcp.mjs        # Direct NSE CM Market Live MCP client & 60s auto-poller
   historySync.mjs   # Yahoo Finance 5m historic downloader (excludes today)
@@ -50,6 +54,7 @@ scripts/
   ingest_from_transcript.mjs
 test/
   strategy.test.mjs
+  shortStrategy.test.mjs
   variations.test.mjs
   nseMcp.test.mjs
 ```

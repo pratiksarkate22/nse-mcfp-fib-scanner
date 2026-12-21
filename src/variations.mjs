@@ -22,6 +22,7 @@ export const VARIATIONS = [
     filters: null,
     patternMode: "mcfp",
     backtest22d: { trades: 204, wins: 58, wrPct: 28.4, netPnl: -18784, pf: 0.7, maxDd: 20633 },
+    shortBacktest23d: { trades: 453, wins: 158, wrPct: 34.9, netPnl: -16264, pf: 0.88, maxDd: 30240 },
     rules: [
       { k: "09:15 Momentum", v: "1 to 3 consecutive rising-high bars (Phase 1)" },
       { k: "Consolidation", v: "1 to 12 inside bars, max 60% retracement of mom range" },
@@ -40,6 +41,7 @@ export const VARIATIONS = [
     filters: { maxLegPct: 1.5, minBreadth: 0.5 },
     patternMode: "mcfp",
     backtest22d: { trades: 46, wins: 17, wrPct: 37.0, netPnl: 6420, pf: 1.47, maxDd: 3486 },
+    shortBacktest23d: { trades: 181, wins: 71, wrPct: 39.2, netPnl: 2977, pf: 1.06, maxDd: 20758 },
     rules: [
       { k: "Consolidation", v: "Minimum 3 consolidation bars (filters 1-2 bar fakeouts)" },
       { k: "Entry Cutoff", v: "Morning session only: bar close < 10:30 IST" },
@@ -58,6 +60,7 @@ export const VARIATIONS = [
     filters: null,
     patternMode: "mcfp",
     backtest22d: { trades: 46, wins: 17, wrPct: 37.0, netPnl: 4461, pf: 1.36, maxDd: 3078 },
+    shortBacktest23d: { trades: 92, wins: 37, wrPct: 40.2, netPnl: -4572, pf: 0.82, maxDd: 9451 },
     rules: [
       { k: "Consolidation", v: "Minimum 2 consolidation bars (max 60% retracement)" },
       { k: "Shallow Fib Zone", v: "0.382 to 0.618 pullback (skips deep 0.786 breakdowns)" },
@@ -76,6 +79,7 @@ export const VARIATIONS = [
     filters: { maxLegPct: 1.2, minBreadth: 0.5 },
     patternMode: "mcfp",
     backtest22d: { trades: 88, wins: 33, wrPct: 37.5, netPnl: 5280, pf: 1.22, maxDd: 4663 },
+    shortBacktest23d: { trades: 286, wins: 103, wrPct: 36.0, netPnl: -9142, pf: 0.89, maxDd: 24680 },
     rules: [
       { k: "Base Setup", v: "100% original Pine momentum, consolidation (1-12) & 0.5-0.786 zone" },
       { k: "Leg Cap", v: "Strict P1->P2 leg <= 1.2% (only crisp, non-exhausted breakouts)" },
@@ -94,6 +98,7 @@ export const VARIATIONS = [
     filters: null,
     patternMode: "mcfp",
     backtest22d: { trades: 84, wins: 30, wrPct: 35.7, netPnl: 2817, pf: 1.12, maxDd: 5079 },
+    shortBacktest23d: { trades: 204, wins: 72, wrPct: 35.3, netPnl: -11224, pf: 0.81, maxDd: 26328 },
     rules: [
       { k: "Consolidation", v: "2 to 12 bars, tighter max 50% retracement of 09:15 momentum" },
       { k: "Shallow Fib Zone", v: "0.382 to 0.618 pullback zone" },
@@ -112,6 +117,7 @@ export const VARIATIONS = [
     filters: { maxLegPct: 1.5, minBreadth: 0.48, nearMin: 0.618, nearMax: 0.88 },
     patternMode: "morning_star_786",
     backtest22d: { trades: 38, wins: 12, wrPct: 31.6, netPnl: -2452, pf: 0.78, maxDd: 4523 },
+    shortBacktest23d: { trades: 98, wins: 34, wrPct: 34.7, netPnl: -14992, pf: 0.51, maxDd: 17920 },
     rules: [
       { k: "Setup Leg", v: "Original Momentum (1-3) + Consolidation (1-12) + P1 breakout, Leg <= 1.5%" },
       { k: "Fib Target Band", v: "Deep pullback near 0.786 Fib (0.618 to 0.880 retracement of P1->P2)" },

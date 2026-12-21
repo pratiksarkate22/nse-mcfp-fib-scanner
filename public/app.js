@@ -228,13 +228,15 @@ function applyAutoPhaseTab(data) {
 function ensureInitialSymbolSelected(data) {
   if (state.selectedSymbol) return;
   if (data.trades.length > 0) {
-    selectSymbol(data.trades[0].symbol, false, data.trades[0].tradeDate);
+    selectSymbol(data.trades[0].symbol, false, data.trades[0].tradeDate, "long");
+  } else if (data.shortTrades?.length > 0) {
+    selectSymbol(data.shortTrades[0].symbol, false, data.shortTrades[0].tradeDate, "short");
   } else {
     const firstActive =
       data.symbols.find((s) => s.candleCount > 0 && s.zoneHit) ||
       data.symbols.find((s) => s.candleCount > 0 && s.phase === 4) ||
       data.symbols.find((s) => s.candleCount > 0);
-    if (firstActive) selectSymbol(firstActive.symbol, false);
+    if (firstActive) selectSymbol(firstActive.symbol, false, null, "long");
   }
 }
 
@@ -395,9 +397,17 @@ function renderVariationRules() {
   if (v.backtest22d) {
     const b = v.backtest22d;
     const pnlText = `${b.netPnl >= 0 ? "+" : "-"}₹${fmtNum(Math.abs(b.netPnl), 0)}`;
-    els.varRuleBacktest.innerHTML =
-      `Ref 22d Study: ${b.trades} trades &bull; ${b.wrPct.toFixed(1)}% WR &bull; ` +
-      `<span class="${b.netPnl >= 0 ? "pos" : "neg"}">${pnlText}</span> &bull; PF ${b.pf.toFixed(2)} &bull; DD ₹${fmtNum(b.maxDd, 0)}`;
+    let html =
+      `<b>Long</b> ${b.trades}t &bull; ${b.wrPct.toFixed(1)}% &bull; ` +
+      `<span class="${b.netPnl >= 0 ? "pos" : "neg"}">${pnlText}</span> &bull; PF ${b.pf.toFixed(2)}`;
+    if (v.shortBacktest23d) {
+      const sb = v.shortBacktest23d;
+      const sPnl = `${sb.netPnl >= 0 ? "+" : "-"}₹${fmtNum(Math.abs(sb.netPnl), 0)}`;
+      html +=
+        ` &nbsp;|&nbsp; <b>Short</b> ${sb.trades}t &bull; ${sb.wrPct.toFixed(1)}% &bull; ` +
+        `<span class="${sb.netPnl >= 0 ? "pos" : "neg"}">${sPnl}</span> &bull; PF ${sb.pf.toFixed(2)}`;
+    }
+    els.varRuleBacktest.innerHTML = html;
   }
 
   els.varRuleGrid.innerHTML = (v.rules || [])
@@ -778,20 +788,24 @@ function renderScanner() {
 }
 
 function renderGlobalEvents() {
-  const events = state.data?.events || [];
-  els.eventsTitle.textContent = "Live Signal Feed";
-  els.eventsSub.textContent = "Recent breakouts, Fib zone hits, Long entries & trailing stops";
-  if (events.length === 0) {
+  const combined = [
+    ...(state.data?.events || []).map((ev) => ({ ...ev, side: ev.side || "LONG" })),
+    ...(state.data?.shortEvents || []).map((ev) => ({ ...ev, side: ev.side || "SHORT" })),
+  ].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  els.eventsTitle.textContent = "Live Signal Feed (Long & Short)";
+  els.eventsSub.textContent = "Recent breakouts, Fib zone/bounce hits, entries & trailing stops";
+  if (combined.length === 0) {
     els.eventsList.innerHTML = `<div class="empty-cell">No strategy events recorded yet.</div>`;
     return;
   }
-  els.eventsList.innerHTML = events
-    .slice(0, 40)
+  els.eventsList.innerHTML = combined
+    .slice(0, 50)
     .map(
       (ev) => `
-      <div class="event-item ${ev.type}" data-symbol="${ev.symbol}">
+      <div class="event-item ${ev.type}" data-symbol="${ev.symbol}" data-side="${ev.side.toLowerCase()}" data-date="${ev.tradeDate || ""}">
         <div class="event-top">
-          <span>${ev.symbol} &bull; ${ev.type}</span>
+          <span><span class="side-badge ${ev.side === "SHORT" ? "side-short" : "side-long"}">${ev.side}</span> ${ev.symbol} &bull; ${ev.type}</span>
           <span>${fmtTime(ev.date)}</span>
         </div>
         <div class="event-detail">${ev.detail}</div>
@@ -799,7 +813,9 @@ function renderGlobalEvents() {
     )
     .join("");
   for (const el of els.eventsList.querySelectorAll(".event-item[data-symbol]")) {
-    el.addEventListener("click", () => selectSymbol(el.dataset.symbol, true));
+    el.addEventListener("click", () =>
+      selectSymbol(el.dataset.symbol, true, el.dataset.date || null, el.dataset.side || "long")
+    );
   }
 }
 
@@ -1982,6 +1998,8 @@ els.variationTabs?.addEventListener("click", (e) => {
   state.selectedSymbolDate = null;
   state.tradesLimit = PAGE_SIZE;
   state.scannerLimit = PAGE_SIZE;
+  state.shortTradesLimit = PAGE_SIZE;
+  state.shortScannerLimit = PAGE_SIZE;
   for (const t of els.variationTabs.querySelectorAll(".tab")) t.classList.remove("active");
   btn.classList.add("active");
   fetchState();
