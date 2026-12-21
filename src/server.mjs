@@ -105,6 +105,7 @@ const historySync = new HistorySyncManager({
   },
   onComplete: (status) => {
     invalidateStateCache();
+    seedSeenAlerts();
     broadcastEvent("update", { type: "history_sync", status, time: new Date().toISOString() });
   },
 });
@@ -133,6 +134,42 @@ function hasTodayLiveCandles(todayIST) {
     .prepare("SELECT 1 AS ok FROM candles WHERE trade_date = ? AND source IN ('nse-mcp', 'kite') LIMIT 1")
     .get(todayIST);
   return Boolean(row);
+}
+
+function hasMissingTodayOpenBars(todayIST) {
+  const ist = new Date(Date.now() + 330 * 60 * 1000);
+  const day = ist.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const hhmm = ist.getUTCHours() * 100 + ist.getUTCMinutes();
+  if (hhmm < 920) return false;
+  const openBarIso = `${todayIST}T09:15:00+05:30`;
+  const row = db.db
+    .prepare("SELECT COUNT(*) AS cnt FROM candles WHERE trade_date = ? AND bar_time = ?")
+    .get(todayIST, openBarIso);
+  return (row?.cnt || 0) < 250;
+}
+
+let todayBackfillAttemptedDate = null;
+function maybeBackfillTodayIntraday(force = false) {
+  if (process.env.NO_AUTO_BOOTSTRAP === "1") return;
+  const todayIST = getISTToday();
+  if (!force && todayBackfillAttemptedDate === todayIST) return;
+  if (!hasMissingTodayOpenBars(todayIST)) return;
+  if (historySync.getStatus().running) return;
+  todayBackfillAttemptedDate = todayIST;
+  console.log(
+    `Missing 09:15+ intraday 5m bars for ${todayIST} — auto-backfilling today's completed 5m candles via Yahoo Finance (preserving live nse-mcp/kite bars)...`,
+  );
+  historySync
+    .syncAll({ range: "1d", skipExisting: true, excludeToday: false })
+    .then((res) => {
+      console.log(
+        `Today (${todayIST}) intraday backfill done: ${res.status?.succeeded || 0}/${res.status?.total || 500} stocks in ${res.status?.elapsedMs || 0}ms`,
+      );
+    })
+    .catch((err) => {
+      console.error("Today intraday backfill failed:", err?.message || err);
+    });
 }
 
 function sendJson(res, status, data) {
@@ -538,6 +575,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && pathname === "/api/nse-mcp/poll") {
       const result = await nsePoller.pollOnce();
+      maybeBackfillTodayIntraday();
       return sendJson(res, 200, { ...result, status: nsePoller.getStatus() });
     }
 
@@ -558,14 +596,14 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const range = body.range || "5d";
       const todayIST = getISTToday();
-      // Keep today strictly on NSE MCP during live market hours or if live/kite bars exist;
-      // after market close on a fresh clone with 0 today bars, include today's completed 5m session.
+      // Preserve live nse-mcp/kite bars via skipExisting=true; only exclude today if explicitly requested
+      // OR when today's 09:15+ bars are already populated and live market is open.
       const excludeToday =
         body.includeToday === true
           ? false
           : body.includeToday === false
             ? true
-            : isMarketOpenIST() || hasTodayLiveCandles(todayIST);
+            : range !== "1d" && isMarketOpenIST() && !hasMissingTodayOpenBars(todayIST) && hasTodayLiveCandles(todayIST);
       if (body.async) {
         if (!historySync.getStatus().running) {
           historySync.syncAll({ range, skipExisting: true, excludeToday }).catch(() => {});
@@ -906,20 +944,24 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`MCFP FibSL Scanner listening at http://${HOST}:${PORT}`);
-  if (process.env.NO_AUTO_BOOTSTRAP !== "1" && db.getAvailableDates().length === 0) {
-    const excludeToday = isMarketOpenIST();
-    console.log(
-      `Local scanner.db is empty — auto-syncing 5d historic 5m candles for all 500 stocks (excludeToday=${excludeToday})...`,
-    );
-    historySync
-      .syncAll({ range: "5d", skipExisting: true, excludeToday })
-      .then((res) => {
-        console.log(
-          `Initial history sync finished: ${res.status?.succeeded || 0}/${res.status?.total || 500} stocks in ${res.status?.elapsedMs || 0}ms`,
-        );
-      })
-      .catch((err) => {
-        console.error("Initial history sync failed:", err?.message || err);
-      });
+  if (process.env.NO_AUTO_BOOTSTRAP !== "1") {
+    const todayIST = getISTToday();
+    if (db.getAvailableDates().length === 0) {
+      console.log(
+        `Local scanner.db is empty — auto-syncing 5d historic + today's intraday 5m candles for all 500 stocks...`,
+      );
+      historySync
+        .syncAll({ range: "5d", skipExisting: true, excludeToday: false })
+        .then((res) => {
+          console.log(
+            `Initial history sync finished: ${res.status?.succeeded || 0}/${res.status?.total || 500} stocks in ${res.status?.elapsedMs || 0}ms`,
+          );
+        })
+        .catch((err) => {
+          console.error("Initial history sync failed:", err?.message || err);
+        });
+    } else if (hasMissingTodayOpenBars(todayIST)) {
+      maybeBackfillTodayIntraday(true);
+    }
   }
 });

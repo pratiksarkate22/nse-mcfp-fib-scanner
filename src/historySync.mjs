@@ -39,7 +39,7 @@ async function fetchYahoo5m(symbol, range = "5d", suffix = ".NS") {
     }
     const ts = result.timestamp;
     const q = result.indicators?.quote?.[0] || {};
-    const bars = [];
+    const byBucket = new Map();
     for (let i = 0; i < ts.length; i++) {
       const date = formatISTBar(ts[i]);
       if (!date) continue;
@@ -55,16 +55,26 @@ async function fetchYahoo5m(symbol, range = "5d", suffix = ".NS") {
       ) {
         continue;
       }
-      bars.push({
-        date,
-        open: Number(open.toFixed(4)),
-        high: Number(high.toFixed(4)),
-        low: Number(low.toFixed(4)),
-        close: Number(close.toFixed(4)),
-        volume: Number.isFinite(q.volume?.[i]) ? Math.round(q.volume[i]) : 0,
-      });
+      const vol = Number.isFinite(q.volume?.[i]) ? Math.round(q.volume[i]) : 0;
+      const existing = byBucket.get(date);
+      if (!existing) {
+        byBucket.set(date, {
+          date,
+          open: Number(open.toFixed(4)),
+          high: Number(high.toFixed(4)),
+          low: Number(low.toFixed(4)),
+          close: Number(close.toFixed(4)),
+          volume: vol,
+        });
+      } else {
+        // Merge partial live pseudo-ticks (e.g. 09:42 v=0) into the 09:40 5m bucket without wiping OHLCV
+        existing.high = Number(Math.max(existing.high, high).toFixed(4));
+        existing.low = Number(Math.min(existing.low, low).toFixed(4));
+        existing.close = Number(close.toFixed(4));
+        existing.volume += vol;
+      }
     }
-    return bars;
+    return Array.from(byBucket.values()).sort((a, b) => a.date.localeCompare(b.date));
   } finally {
     clearTimeout(timer);
   }
