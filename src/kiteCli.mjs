@@ -68,12 +68,59 @@ export function buildKiteEnv() {
   return env;
 }
 
+export function buildKiteInvocation(bin, args) {
+  if (process.platform === "win32" || fs.existsSync("/etc/resolv.conf")) {
+    return { cmd: bin, args };
+  }
+  const env = process.env;
+  const prefix = env.PREFIX || "";
+  const prootCandidates = [
+    prefix ? path.join(prefix, "bin", "proot") : "",
+    "/data/user/0/ai.antigem/files/usr/bin/proot",
+    "/data/data/ai.antigem/files/usr/bin/proot",
+    "/data/data/com.termux/files/usr/bin/proot",
+  ];
+  const resolvCandidates = [
+    prefix ? path.join(prefix, "etc", "resolv.conf") : "",
+    "/data/user/0/ai.antigem/files/usr/etc/resolv.conf",
+    "/data/data/ai.antigem/files/usr/etc/resolv.conf",
+    "/data/data/com.termux/files/usr/etc/resolv.conf",
+  ];
+  const certCandidates = [
+    env.SSL_CERT_FILE || "",
+    prefix ? path.join(prefix, "etc", "tls", "cert.pem") : "",
+    "/data/user/0/ai.antigem/files/usr/etc/tls/cert.pem",
+    "/data/data/ai.antigem/files/usr/etc/tls/cert.pem",
+    "/data/data/com.termux/files/usr/etc/tls/cert.pem",
+  ];
+
+  const proot = prootCandidates.find((p) => p && fs.existsSync(p));
+  const resolv = resolvCandidates.find((p) => p && fs.existsSync(p));
+  const cert = certCandidates.find((p) => p && fs.existsSync(p));
+
+  if (proot && resolv && cert) {
+    return {
+      cmd: proot,
+      args: [
+        "-b",
+        `${resolv}:/etc/resolv.conf`,
+        "-b",
+        `${cert}:/etc/ssl/certs/ca-certificates.crt`,
+        bin,
+        ...args,
+      ],
+    };
+  }
+  return { cmd: bin, args };
+}
+
 function runKiteJson(args, { timeoutMs = 15000 } = {}) {
   const bin = resolveKiteBin();
+  const inv = buildKiteInvocation(bin, ["--json", ...args]);
   return new Promise((resolve) => {
     execFile(
-      bin,
-      ["--json", ...args],
+      inv.cmd,
+      inv.args,
       { timeout: timeoutMs, maxBuffer: 25 * 1024 * 1024, env: buildKiteEnv() },
       (err, stdout, stderr) => {
       const rawOut = String(stdout || "").trim();
@@ -432,7 +479,8 @@ export class KiteCliStreamer {
     let stdoutBuf = "";
     let stderrBuf = "";
 
-    const proc = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], env: buildKiteEnv() });
+    const inv = buildKiteInvocation(bin, args);
+    const proc = spawn(inv.cmd, inv.args, { stdio: ["ignore", "pipe", "pipe"], env: buildKiteEnv() });
     this.proc = proc;
 
     proc.stdout.on("data", (chunk) => {
