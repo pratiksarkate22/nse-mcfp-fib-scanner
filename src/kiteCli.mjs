@@ -49,10 +49,33 @@ export function resolveKiteBin() {
   return exe;
 }
 
+export function buildKiteEnv() {
+  const env = { ...process.env };
+  if (!env.SSL_CERT_FILE) {
+    const certCandidates = [
+      env.PREFIX ? path.join(env.PREFIX, "etc", "tls", "cert.pem") : "",
+      "/data/user/0/ai.antigem/files/usr/etc/tls/cert.pem",
+      "/data/data/ai.antigem/files/usr/etc/tls/cert.pem",
+      "/data/data/com.termux/files/usr/etc/tls/cert.pem",
+    ];
+    for (const c of certCandidates) {
+      if (c && fs.existsSync(c)) {
+        env.SSL_CERT_FILE = c;
+        break;
+      }
+    }
+  }
+  return env;
+}
+
 function runKiteJson(args, { timeoutMs = 15000 } = {}) {
   const bin = resolveKiteBin();
   return new Promise((resolve) => {
-    execFile(bin, ["--json", ...args], { timeout: timeoutMs, maxBuffer: 25 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(
+      bin,
+      ["--json", ...args],
+      { timeout: timeoutMs, maxBuffer: 25 * 1024 * 1024, env: buildKiteEnv() },
+      (err, stdout, stderr) => {
       const rawOut = String(stdout || "").trim();
       const rawErr = String(stderr || "").trim();
       let parsed = null;
@@ -409,7 +432,7 @@ export class KiteCliStreamer {
     let stdoutBuf = "";
     let stderrBuf = "";
 
-    const proc = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], env: buildKiteEnv() });
     this.proc = proc;
 
     proc.stdout.on("data", (chunk) => {
