@@ -14,8 +14,12 @@ import {
 } from "./variations.mjs";
 import { evaluateShortSymbolStrategy, updateOpenShortTradeMark } from "./shortStrategy.mjs";
 import { evaluateShortVariationStrategy } from "./shortVariations.mjs";
-import { NseMcpPoller } from "./nseMcp.mjs";
-import { HistorySyncManager } from "./historySync.mjs";
+import {
+  checkKiteSession,
+  launchKiteLogin,
+  KiteCliStreamer,
+  KiteHistorySyncManager,
+} from "./kiteCli.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "..", "public");
@@ -89,20 +93,39 @@ function checkAndBroadcastAlerts(tradeDate) {
   }
 }
 
-const nsePoller = new NseMcpPoller({
+let kiteSession = {
+  installed: false,
+  binary: "kite",
+  version: null,
+  loggedIn: false,
+  hasToken: false,
+  userId: null,
+  configPath: null,
+  needsLogin: false,
+  error: "Checking Kite CLI session...",
+  checkedAt: null,
+};
+
+const kiteStreamer = new KiteCliStreamer({
   db,
   catalog,
   onUpdate: (info) => {
-    const today = getISTToday();
+    const today = info.tradeDate || getISTToday();
     invalidateStateCache(today);
     if (info.candlesUpserted > 0) {
       checkAndBroadcastAlerts(today);
     }
-    broadcastEvent("update", { ...info, tradeDate: today, time: new Date().toISOString() });
+    broadcastEvent("update", { ...info, time: new Date().toISOString() });
+  },
+  onSessionChange: (st) => {
+    if (st.needsLogin) {
+      kiteSession = { ...kiteSession, loggedIn: false, needsLogin: true, error: st.lastError };
+    }
+    broadcastEvent("kite_status", { session: kiteSession, streamer: st });
   },
 });
 
-const historySync = new HistorySyncManager({
+const historySync = new KiteHistorySyncManager({
   db,
   catalog,
   onProgress: (status) => {
@@ -111,16 +134,28 @@ const historySync = new HistorySyncManager({
   },
   onComplete: (status) => {
     invalidateStateCache();
+    if (status.needsLogin) {
+      kiteSession = { ...kiteSession, loggedIn: false, needsLogin: true, error: status.lastError };
+    }
     seedSeenAlerts();
     broadcastEvent("update", { type: "history_sync", status, time: new Date().toISOString() });
+    broadcastEvent("kite_status", { session: kiteSession, streamer: kiteStreamer.getStatus() });
   },
 });
 
 seedSeenAlerts();
 
-if (process.env.AUTO_NSE_MCP === "1" || process.argv.includes("--live")) {
-  nsePoller.start();
+async function refreshKiteSession({ live = true, autoStart = false } = {}) {
+  kiteSession = await checkKiteSession({ live });
+  broadcastEvent("kite_status", { session: kiteSession, streamer: kiteStreamer.getStatus() });
+  if (kiteSession.loggedIn && autoStart && !kiteStreamer.getStatus().running) {
+    await kiteStreamer.start();
+    broadcastEvent("kite_status", { session: kiteSession, streamer: kiteStreamer.getStatus() });
+  }
+  return kiteSession;
 }
+
+const AUTO_LIVE = process.env.AUTO_KITE === "1" || process.env.AUTO_NSE_MCP === "1" || process.argv.includes("--live");
 
 function getISTToday() {
   const ist = new Date(Date.now() + 330 * 60 * 1000);
@@ -155,8 +190,17 @@ function hasMissingTodayOpenBars(todayIST) {
   return (row?.cnt || 0) < 250;
 }
 
+function getKitePayload() {
+  return {
+    session: kiteSession,
+    streamer: kiteStreamer.getStatus(),
+    historySync: historySync.getStatus(),
+  };
+}
+
 let todayBackfillAttemptedDate = null;
 function maybeBackfillTodayIntraday(force = false) {
+  if (!kiteSession.loggedIn) return;
   if (process.env.NO_AUTO_BOOTSTRAP === "1") return;
   const todayIST = getISTToday();
   if (!force && todayBackfillAttemptedDate === todayIST) return;
@@ -164,17 +208,17 @@ function maybeBackfillTodayIntraday(force = false) {
   if (historySync.getStatus().running) return;
   todayBackfillAttemptedDate = todayIST;
   console.log(
-    `Missing 09:15+ intraday 5m bars for ${todayIST} — auto-backfilling today's completed 5m candles via Yahoo Finance (preserving live nse-mcp/kite bars)...`,
+    `Missing 09:15+ intraday 5m bars for ${todayIST} — backfilling via Kite CLI historical (preserving existing Kite bars)...`,
   );
   historySync
-    .syncAll({ range: "1d", skipExisting: true, excludeToday: false })
+    .syncAll({ range: "1d", skipExisting: true })
     .then((res) => {
       console.log(
-        `Today (${todayIST}) intraday backfill done: ${res.status?.succeeded || 0}/${res.status?.total || 500} stocks in ${res.status?.elapsedMs || 0}ms`,
+        `Today (${todayIST}) Kite backfill done: ${res.status?.succeeded || 0}/${res.status?.total || 500} stocks in ${res.status?.elapsedMs || 0}ms`,
       );
     })
     .catch((err) => {
-      console.error("Today intraday backfill failed:", err?.message || err);
+      console.error("Today Kite backfill failed:", err?.message || err);
     });
 }
 
@@ -232,7 +276,7 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
   if (cached) {
     return {
       ...cached,
-      nseMcp: nsePoller.getStatus(),
+      kite: getKitePayload(),
       historySync: historySync.getStatus(),
     };
   }
@@ -529,7 +573,7 @@ function evaluateState(tradeDate, universe = "nifty500", variationId = "original
     effectiveConfig,
     availableDates,
     latestScan,
-    nseMcp: nsePoller.getStatus(),
+    kite: getKitePayload(),
     historySync: historySync.getStatus(),
     summary: {
       totalUniverse: instruments.length,
@@ -573,7 +617,7 @@ function evaluateAllDatesState(universe = "nifty500", variationId = "original") 
   if (cached) {
     return {
       ...cached,
-      nseMcp: nsePoller.getStatus(),
+      kite: getKitePayload(),
       historySync: historySync.getStatus(),
     };
   }
@@ -698,54 +742,84 @@ const server = http.createServer(async (req, res) => {
         availableDates: dates,
         instrumentsCount: catalog.instruments.length,
         sseClients: sseClients.size,
-        nseMcp: nsePoller.getStatus(),
+        kite: getKitePayload(),
       });
     }
 
-    // ── NSE MCP Live 500-Stock Poller ──
-    if (req.method === "GET" && pathname === "/api/nse-mcp/status") {
-      return sendJson(res, 200, nsePoller.getStatus());
+    // ── Kite CLI Session, Login Launcher & Live WebSocket Stream ──
+    if (req.method === "GET" && pathname === "/api/kite/status") {
+      return sendJson(res, 200, getKitePayload());
     }
 
-    if (req.method === "POST" && pathname === "/api/nse-mcp/poll") {
-      const result = await nsePoller.pollOnce();
+    if (req.method === "POST" && pathname === "/api/kite/check") {
+      const body = await readBody(req).catch(() => ({}));
+      const session = await refreshKiteSession({ live: true, autoStart: Boolean(body.autoStart) });
+      if (session.loggedIn && body.backfillToday) {
+        maybeBackfillTodayIntraday();
+      }
+      return sendJson(res, 200, { ok: session.loggedIn, ...getKitePayload() });
+    }
+
+    if (req.method === "POST" && pathname === "/api/kite/login") {
+      const result = launchKiteLogin();
+      return sendJson(res, 200, { ...result, session: kiteSession });
+    }
+
+    if (req.method === "POST" && pathname === "/api/kite/start") {
+      const session = await refreshKiteSession({ live: true, autoStart: false });
+      if (!session.loggedIn) {
+        return sendJson(res, 401, { ok: false, error: session.error || "Run `kite auth login` first", ...getKitePayload() });
+      }
+      const streamer = await kiteStreamer.start();
       maybeBackfillTodayIntraday();
-      return sendJson(res, 200, { ...result, status: nsePoller.getStatus() });
+      broadcastEvent("kite_status", { session: kiteSession, streamer });
+      return sendJson(res, 200, { ok: true, ...getKitePayload() });
     }
 
-    if (req.method === "POST" && pathname === "/api/nse-mcp/start") {
-      return sendJson(res, 200, { ok: true, status: nsePoller.start() });
+    if (req.method === "POST" && pathname === "/api/kite/stop") {
+      const streamer = kiteStreamer.stop();
+      broadcastEvent("kite_status", { session: kiteSession, streamer });
+      return sendJson(res, 200, { ok: true, ...getKitePayload() });
     }
 
-    if (req.method === "POST" && pathname === "/api/nse-mcp/stop") {
-      return sendJson(res, 200, { ok: true, status: nsePoller.stop() });
+    if (req.method === "POST" && pathname === "/api/kite/poll") {
+      const session = await refreshKiteSession({ live: true, autoStart: false });
+      if (!session.loggedIn) {
+        return sendJson(res, 401, { ok: false, error: session.error || "Run `kite auth login` first", ...getKitePayload() });
+      }
+      const result = await kiteStreamer.snapshotOnce();
+      return sendJson(res, 200, { ...result, ...getKitePayload() });
     }
 
-    // ── Historic 5m Backfill (All 500 Stocks) ──
+    // ── Historic 5m Backfill (Strict Kite CLI, 1d / 5d / 1mo / 100d) ──
     if (req.method === "GET" && pathname === "/api/history/status") {
       return sendJson(res, 200, historySync.getStatus());
     }
 
+    if (req.method === "POST" && pathname === "/api/history/stop") {
+      return sendJson(res, 200, { ok: true, status: historySync.stop() });
+    }
+
     if (req.method === "POST" && pathname === "/api/history/sync") {
       const body = await readBody(req);
-      const range = body.range || "5d";
-      const todayIST = getISTToday();
-      // Preserve live nse-mcp/kite bars via skipExisting=true; only exclude today if explicitly requested
-      // OR when today's 09:15+ bars are already populated and live market is open.
-      const excludeToday =
-        body.includeToday === true
-          ? false
-          : body.includeToday === false
-            ? true
-            : range !== "1d" && isMarketOpenIST() && !hasMissingTodayOpenBars(todayIST) && hasTodayLiveCandles(todayIST);
+      const range = ["1d", "5d", "1mo", "100d"].includes(body.range) ? body.range : "5d";
+      const session = await refreshKiteSession({ live: true, autoStart: false });
+      if (!session.loggedIn) {
+        return sendJson(res, 401, {
+          ok: false,
+          needsLogin: true,
+          error: session.error || "Not logged into Kite CLI — run `kite auth login` first",
+          ...getKitePayload(),
+        });
+      }
       if (body.async) {
         if (!historySync.getStatus().running) {
-          historySync.syncAll({ range, skipExisting: true, excludeToday }).catch(() => {});
+          historySync.syncAll({ range, skipExisting: Boolean(body.skipExisting) }).catch(() => {});
         }
-        return sendJson(res, 202, { ok: true, started: true, excludeToday, status: historySync.getStatus() });
+        return sendJson(res, 202, { ok: true, started: true, range, status: historySync.getStatus() });
       }
-      const result = await historySync.syncAll({ range, skipExisting: true, excludeToday });
-      return sendJson(res, 200, { ...result, excludeToday });
+      const result = await historySync.syncAll({ range, skipExisting: Boolean(body.skipExisting) });
+      return sendJson(res, 200, { ...result, range });
     }
 
     // ── Instruments ──
@@ -790,7 +864,7 @@ const server = http.createServer(async (req, res) => {
           type: "snapshot",
           state: {
             ...cachedAll,
-            nseMcp: nsePoller.getStatus(),
+            kite: getKitePayload(),
             historySync: historySync.getStatus(),
           },
           dayIndex: availableDates.length,
@@ -1126,25 +1200,24 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`MCFP FibSL Scanner listening at http://${HOST}:${PORT}`);
-  if (process.env.NO_AUTO_BOOTSTRAP !== "1") {
-    const todayIST = getISTToday();
-    if (db.getAvailableDates().length === 0) {
-      console.log(
-        `Local scanner.db is empty — auto-syncing 5d historic + today's intraday 5m candles for all 500 stocks...`,
-      );
-      historySync
-        .syncAll({ range: "5d", skipExisting: true, excludeToday: false })
-        .then((res) => {
-          console.log(
-            `Initial history sync finished: ${res.status?.succeeded || 0}/${res.status?.total || 500} stocks in ${res.status?.elapsedMs || 0}ms`,
-          );
-        })
-        .catch((err) => {
-          console.error("Initial history sync failed:", err?.message || err);
-        });
-    } else if (hasMissingTodayOpenBars(todayIST)) {
-      maybeBackfillTodayIntraday(true);
-    }
-  }
+  console.log(`MCFP FibSL Scanner (Kite CLI Only) listening at http://${HOST}:${PORT}`);
+  refreshKiteSession({ live: true, autoStart: AUTO_LIVE })
+    .then((session) => {
+      if (!session.loggedIn) {
+        console.log(`Kite CLI session not active: ${session.error || "run 'kite auth login'"}`);
+        return;
+      }
+      console.log(`Kite CLI authenticated as ${session.userId || "user"} (v${session.version || "?"})`);
+      if (process.env.NO_AUTO_BOOTSTRAP !== "1") {
+        if (db.getAvailableDates().length === 0) {
+          console.log("Local scanner.db is empty — click Sync 5D/1M/100D or auto-syncing 1d today bars via Kite CLI...");
+          maybeBackfillTodayIntraday(true);
+        } else if (hasMissingTodayOpenBars(getISTToday())) {
+          maybeBackfillTodayIntraday(true);
+        }
+      }
+    })
+    .catch((err) => {
+      console.error("Kite CLI session check failed:", err?.message || err);
+    });
 });

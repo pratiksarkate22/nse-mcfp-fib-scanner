@@ -12,7 +12,7 @@
       <div class="brand-dot"></div>
       <div>
         <h1>MCFP FibSL <span class="badge-sub">NSE 5m</span></h1>
-        <p class="subtitle">Momentum-Consolidation Fib Pullback &bull; NSE MCP + Kite MCP Tracker</p>
+        <p class="subtitle">Momentum-Consolidation Fib Pullback &bull; Kite CLI Real-Time Tracker</p>
       </div>
     </div>
 
@@ -28,12 +28,15 @@
           <option value="nifty50">Nifty 50</option>
         </select>
       </div>
-      <span id="nseStatusBadge" class="status-pill offline" title="Current date live feed: Official NSE CM Market Live MCP (1m crawl, ~1-3m delay)">NSE Live: Idle</span>
-      <button id="nsePollBtn" class="btn btn-secondary" title="Fetch today's live snapshots for all 500 stocks from mcp.nseindia.in">Poll NSE 500</button>
-      <button id="nseAutoBtn" class="btn btn-secondary" title="Toggle 60s auto-polling for today's live candles from mcp.nseindia.in">Auto 60s: OFF</button>
-      <button id="historySyncBtn" class="btn btn-secondary" title="Sync historic 5-minute candles (< today) for all 500 stocks (5 days)">Sync History (5D)</button>
-      <button id="historySync1mBtn" class="btn btn-secondary" title="Sync historic 5-minute candles (< today) for all 500 stocks (1 month)">Sync History (1M)</button>
-      <button id="alertsBtn" class="btn btn-secondary" title="Enable/Mute sound & browser alerts on new Long entries">Alerts: ON</button>
+      <span id="kiteStatusBadge" class="status-pill offline" title="Kite CLI live WebSocket & historical session">Kite: Checking...</span>
+      <button id="kiteLoginBtn" class="btn btn-primary" title="Launch interactive kite auth login or check session">Login to Kite</button>
+      <button id="kiteStreamBtn" class="btn btn-secondary" title="Start/Stop real-time Kite WebSocket stream for all 500 stocks">Start Kite WS</button>
+      <button id="kitePollBtn" class="btn btn-secondary" title="Single batch quote snapshot for all 500 stocks via kite-cli">Quote 500</button>
+      <button id="historySync1dBtn" class="btn btn-secondary" title="Sync today's exact 5m Kite candles (09:15 to now)">Sync 1D</button>
+      <button id="historySyncBtn" class="btn btn-secondary" title="Sync 5 days of exact 5m Kite candles (~3 min at 2.5 req/s)">Sync 5D</button>
+      <button id="historySync1mBtn" class="btn btn-secondary" title="Sync 1 month of exact 5m Kite candles (~3 min at 2.5 req/s)">Sync 1M</button>
+      <button id="historySync100dBtn" class="btn btn-secondary" title="Sync up to 100 days of exact 5m Kite candles (1 call/stock)">Sync 100D</button>
+      <button id="alertsBtn" class="btn btn-secondary" title="Enable/Mute sound & browser alerts on new Long/Short entries">Alerts: ON</button>
       <span id="sseStatus" class="status-pill offline">Connecting...</span>
       <button id="refreshBtn" class="btn btn-secondary" title="Refresh state">Refresh</button>
       <button id="configBtn" class="btn btn-primary">Strategy Inputs</button>
@@ -43,12 +46,13 @@
   <div id="alertToastContainer" class="toast-container"></div>
 
   <main class="container">
-    <!-- First-Run Empty DB Banner -->
+    <!-- Kite Auth / Empty DB Banner -->
     <div id="emptyDbBanner" class="empty-db-banner hidden">
-      <div id="emptyDbText">Local <code>data/scanner.db</code> is empty &mdash; syncing 5m Nifty 500 candles from Yahoo Finance...</div>
+      <div id="emptyDbText">Kite CLI session not active &mdash; click <b>Login to Kite</b> and complete daily 2FA in your terminal.</div>
       <div class="empty-db-actions">
-        <button type="button" id="bannerSync5dBtn" class="btn btn-primary btn-xs">Sync History (5D)</button>
-        <button type="button" id="bannerSync1mBtn" class="btn btn-secondary btn-xs">Sync History (1M)</button>
+        <button type="button" id="bannerLoginBtn" class="btn btn-primary btn-xs">Login to Kite</button>
+        <button type="button" id="bannerSync5dBtn" class="btn btn-secondary btn-xs">Sync 5D</button>
+        <button type="button" id="bannerSync1mBtn" class="btn btn-secondary btn-xs">Sync 1M</button>
       </div>
     </div>
 
@@ -515,6 +519,35 @@
       </div>
     </section>
   </main>
+
+  <!-- Kite CLI Daily Login Modal -->
+  <div id="kiteLoginModal" class="modal hidden">
+    <div class="modal-backdrop" id="kiteLoginBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Kite CLI Daily Login</h3>
+        <button type="button" id="closeKiteLoginBtn" class="btn btn-secondary">Close</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <p class="panel-sub" id="kiteLoginStatusText">Checking Kite CLI session...</p>
+        <div class="rule-chip">
+          <div class="rule-chip-k">Step 1 &mdash; Run in your terminal (password &amp; 2FA never enter the browser)</div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+            <code style="flex:1;padding:6px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;">kite auth login</code>
+            <button type="button" id="copyKiteCmdBtn" class="btn btn-secondary btn-xs">Copy</button>
+          </div>
+        </div>
+        <div class="rule-chip">
+          <div class="rule-chip-k">Step 2 &mdash; Auto-connect</div>
+          <div class="rule-chip-v">This dialog checks your Kite session every 5 seconds and automatically starts the live 500-stock WebSocket stream as soon as you sign in.</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="relaunchKiteLoginBtn" class="btn btn-secondary">Launch Terminal</button>
+          <button type="button" id="checkKiteNowBtn" class="btn btn-primary">Verify &amp; Start Stream</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Strategy Inputs Drawer -->
   <div id="configModal" class="modal hidden">

@@ -51,11 +51,21 @@ const els = {
   dateSelect: document.getElementById("dateSelect"),
   universeSelect: document.getElementById("universeSelect"),
   sseStatus: document.getElementById("sseStatus"),
-  nseStatusBadge: document.getElementById("nseStatusBadge"),
-  nsePollBtn: document.getElementById("nsePollBtn"),
-  nseAutoBtn: document.getElementById("nseAutoBtn"),
+  kiteStatusBadge: document.getElementById("kiteStatusBadge"),
+  kiteLoginBtn: document.getElementById("kiteLoginBtn"),
+  kiteStreamBtn: document.getElementById("kiteStreamBtn"),
+  kitePollBtn: document.getElementById("kitePollBtn"),
+  historySync1dBtn: document.getElementById("historySync1dBtn"),
   historySyncBtn: document.getElementById("historySyncBtn"),
   historySync1mBtn: document.getElementById("historySync1mBtn"),
+  historySync100dBtn: document.getElementById("historySync100dBtn"),
+  kiteLoginModal: document.getElementById("kiteLoginModal"),
+  kiteLoginBackdrop: document.getElementById("kiteLoginBackdrop"),
+  closeKiteLoginBtn: document.getElementById("closeKiteLoginBtn"),
+  kiteLoginStatusText: document.getElementById("kiteLoginStatusText"),
+  copyKiteCmdBtn: document.getElementById("copyKiteCmdBtn"),
+  relaunchKiteLoginBtn: document.getElementById("relaunchKiteLoginBtn"),
+  checkKiteNowBtn: document.getElementById("checkKiteNowBtn"),
   alertsBtn: document.getElementById("alertsBtn"),
   testAlertBtn: document.getElementById("testAlertBtn"),
   alertToastContainer: document.getElementById("alertToastContainer"),
@@ -115,6 +125,7 @@ const els = {
   varRuleGrid: document.getElementById("varRuleGrid"),
   emptyDbBanner: document.getElementById("emptyDbBanner"),
   emptyDbText: document.getElementById("emptyDbText"),
+  bannerLoginBtn: document.getElementById("bannerLoginBtn"),
   bannerSync5dBtn: document.getElementById("bannerSync5dBtn"),
   bannerSync1mBtn: document.getElementById("bannerSync1mBtn"),
   // Short side elements
@@ -444,7 +455,7 @@ function renderKpis() {
   els.kpiCoverage.textContent = `${s.scannedCount} / ${s.totalUniverse}`;
   els.kpiLastSync.textContent = d.latestScan
     ? `Synced ${fmtTime(d.latestScan.created_at)} (${d.latestScan.source})`
-    : "Waiting for NSE / Kite MCP feed";
+    : "Waiting for Kite CLI feed";
 
   // Short side KPIs
   const ss = d.shortSummary;
@@ -500,23 +511,33 @@ function updatePhaseTabCounts() {
 function renderEmptyDbBanner() {
   if (!els.emptyDbBanner || !state.data) return;
   const scanned = state.data.summary?.scannedCount || 0;
-  const hs = state.data.historySync || {};
-  if (scanned > 0 && !hs.running) {
-    els.emptyDbBanner.classList.add("hidden");
+  const hs = state.data.historySync || state.data.kite?.historySync || {};
+  const session = state.data.kite?.session || {};
+
+  if (session.checkedAt && !session.loggedIn) {
+    els.emptyDbBanner.classList.remove("hidden");
+    els.emptyDbText.innerHTML = session.installed
+      ? `Kite CLI login required (daily 2FA) &mdash; click <b>Login to Kite</b> or run <code>kite auth login</code> in terminal.`
+      : `<code>kite-cli</code> not installed on host &mdash; install from <b>github.com/zerodha/kite-cli</b>, then run <code>kite auth login</code>.`;
+    els.bannerLoginBtn?.classList.remove("hidden");
+    return;
+  }
+
+  els.bannerLoginBtn?.classList.add("hidden");
+  if (hs.running) {
+    els.emptyDbBanner.classList.remove("hidden");
+    const eta = hs.etaSec ? ` &bull; ETA ~${hs.etaSec}s` : "";
+    els.emptyDbText.innerHTML =
+      `Syncing exact Kite 5m candles (${hs.range || "5d"}) &mdash; <b>${hs.completed || 0}/${hs.total || 500}</b> stocks${eta}`;
     return;
   }
   if (scanned === 0) {
     els.emptyDbBanner.classList.remove("hidden");
-    if (hs.running) {
-      els.emptyDbText.innerHTML =
-        `First-run setup: syncing Nifty 500 (${hs.range || "5d"}) from Yahoo Finance &mdash; <b>${hs.completed || 0}/${hs.total || 500}</b> stocks...`;
-    } else {
-      els.emptyDbText.innerHTML =
-        `No 5-minute candles in local <code>data/scanner.db</code> yet (market is closed or first run). Click <b>Sync History (5D)</b> or <b>(1M)</b> to load all 500 stocks. Live NSE MCP auto-builds bars during <b>09:15&ndash;15:30 IST</b>.`;
-    }
-  } else {
-    els.emptyDbBanner.classList.add("hidden");
+    els.emptyDbText.innerHTML =
+      `No 5-minute candles in local <code>data/scanner.db</code> yet. Click <b>Sync 5D</b>, <b>Sync 1M</b>, or <b>Sync 100D</b> to fetch exact Kite 5m data.`;
+    return;
   }
+  els.emptyDbBanner.classList.add("hidden");
 }
 
 function renderAll() {
@@ -536,7 +557,7 @@ function renderAll() {
 
   renderKpis();
   updatePhaseTabCounts();
-  renderNseMcpStatus(d.nseMcp);
+  renderKiteStatus(d.kite);
   renderTrades();
   renderScanner();
   renderShortTrades();
@@ -544,24 +565,45 @@ function renderAll() {
   if (!state.selectedSymbol) renderGlobalEvents();
 }
 
-function renderNseMcpStatus(nm) {
-  if (!nm) return;
-  if (nm.lastError) {
-    els.nseStatusBadge.textContent = `NSE MCP: Err`;
-    els.nseStatusBadge.className = "status-pill offline";
-    els.nseStatusBadge.title = nm.lastError;
-  } else if (nm.running) {
-    els.nseStatusBadge.textContent = `NSE Live: ${nm.lastMatchedCount || 0}/500 (${nm.lastElapsedMs || 0}ms)`;
-    els.nseStatusBadge.className = "status-pill live";
-  } else if (nm.lastMatchedCount > 0) {
-    els.nseStatusBadge.textContent = `NSE MCP: ${nm.lastMatchedCount}/500 @ ${fmtTime(nm.lastUpdatedAt)}`;
-    els.nseStatusBadge.className = "status-pill live";
-  } else {
-    els.nseStatusBadge.textContent = "NSE MCP: Ready";
-    els.nseStatusBadge.className = "status-pill offline";
+function renderKiteStatus(kite) {
+  if (!kite || !els.kiteStatusBadge) return;
+  const session = kite.session || {};
+  const streamer = kite.streamer || {};
+
+  if (!session.installed) {
+    els.kiteStatusBadge.textContent = "Kite CLI: Missing";
+    els.kiteStatusBadge.className = "status-pill offline";
+    els.kiteStatusBadge.title = session.error || "Install zerodha/kite-cli";
+    els.kiteLoginBtn.className = "btn btn-primary";
+    els.kiteStreamBtn.textContent = "Start Kite WS";
+    els.kiteStreamBtn.className = "btn btn-secondary";
+    return;
   }
-  els.nseAutoBtn.textContent = nm.running ? "Auto 60s: ON" : "Auto 60s: OFF";
-  els.nseAutoBtn.className = nm.running ? "btn btn-primary" : "btn btn-secondary";
+
+  if (!session.loggedIn) {
+    els.kiteStatusBadge.textContent = "Kite: Login Needed";
+    els.kiteStatusBadge.className = "status-pill offline";
+    els.kiteStatusBadge.title = session.error || "Run kite auth login";
+    els.kiteLoginBtn.textContent = "Login to Kite";
+    els.kiteLoginBtn.className = "btn btn-primary";
+  } else if (streamer.running) {
+    els.kiteStatusBadge.textContent = streamer.connected
+      ? `Kite Live (WS): ${streamer.lastMatchedCount || 0}/500 (${streamer.ticksReceived || 0} ticks)`
+      : `Kite WS: Connecting...`;
+    els.kiteStatusBadge.className = "status-pill live";
+    els.kiteStatusBadge.title = `User: ${session.userId || "ok"} | Source: kite-cli WebSocket`;
+    els.kiteLoginBtn.textContent = `Kite: ${session.userId || "OK"}`;
+    els.kiteLoginBtn.className = "btn btn-secondary";
+  } else {
+    els.kiteStatusBadge.textContent = `Kite Ready (${session.userId || "OK"})`;
+    els.kiteStatusBadge.className = "status-pill live";
+    els.kiteStatusBadge.title = streamer.lastError || "Click Start Kite WS for real-time ticks";
+    els.kiteLoginBtn.textContent = `Kite: ${session.userId || "OK"}`;
+    els.kiteLoginBtn.className = "btn btn-secondary";
+  }
+
+  els.kiteStreamBtn.textContent = streamer.running ? "Stop Kite WS" : "Start Kite WS";
+  els.kiteStreamBtn.className = streamer.running ? "btn btn-primary" : "btn btn-secondary";
 }
 
 function hasActiveFilters(obj) {
@@ -1533,26 +1575,113 @@ function fireTradeAlert(al) {
   }
 }
 
+let kitePollTimer = null;
+
+function resetSyncButtons() {
+  if (els.historySync1dBtn) { els.historySync1dBtn.disabled = false; els.historySync1dBtn.textContent = "Sync 1D"; }
+  if (els.historySyncBtn) { els.historySyncBtn.disabled = false; els.historySyncBtn.textContent = "Sync 5D"; }
+  if (els.historySync1mBtn) { els.historySync1mBtn.disabled = false; els.historySync1mBtn.textContent = "Sync 1M"; }
+  if (els.historySync100dBtn) { els.historySync100dBtn.disabled = false; els.historySync100dBtn.textContent = "Sync 100D"; }
+}
+
+function stopKiteLoginPoll() {
+  if (kitePollTimer) {
+    clearInterval(kitePollTimer);
+    kitePollTimer = null;
+  }
+}
+
+function closeKiteLoginModal() {
+  stopKiteLoginPoll();
+  els.kiteLoginModal?.classList.add("hidden");
+}
+
+async function checkKiteLogin({ autoStart = true, closeOnSuccess = true } = {}) {
+  try {
+    const res = await fetch("/api/kite/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ autoStart, backfillToday: true }),
+    });
+    const data = await res.json();
+    if (state.data) state.data.kite = data;
+    renderKiteStatus(data);
+    renderEmptyDbBanner();
+    if (data.session?.loggedIn) {
+      if (els.kiteLoginStatusText) {
+        els.kiteLoginStatusText.textContent = `Signed in as ${data.session.userId || "Kite user"} — starting live WebSocket stream!`;
+      }
+      if (closeOnSuccess) {
+        setTimeout(() => closeKiteLoginModal(), 600);
+      }
+      await fetchState();
+    } else if (els.kiteLoginStatusText) {
+      els.kiteLoginStatusText.textContent = data.session?.error || "Waiting for `kite auth login` to complete in terminal...";
+    }
+  } catch (err) {
+    if (els.kiteLoginStatusText) els.kiteLoginStatusText.textContent = `Check failed: ${err.message}`;
+  }
+}
+
+async function openKiteLoginModal(launch = true) {
+  els.kiteLoginModal?.classList.remove("hidden");
+  if (els.kiteLoginStatusText) els.kiteLoginStatusText.textContent = "Checking Kite CLI session...";
+  if (launch) {
+    try {
+      const r = await fetch("/api/kite/login", { method: "POST" });
+      const j = await r.json();
+      if (els.kiteLoginStatusText) els.kiteLoginStatusText.textContent = j.message || "Run `kite auth login` in your terminal.";
+    } catch {
+      if (els.kiteLoginStatusText) els.kiteLoginStatusText.textContent = "Run `kite auth login` in your terminal.";
+    }
+  }
+  stopKiteLoginPoll();
+  kitePollTimer = setInterval(() => checkKiteLogin({ autoStart: true, closeOnSuccess: true }), 5000);
+}
+
 async function triggerHistorySync(range, btn) {
   const orig = btn.textContent;
   btn.disabled = true;
   btn.textContent = `Syncing (${range})...`;
   try {
-    await fetch("/api/history/sync", {
+    const res = await fetch("/api/history/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ range, async: true }),
     });
+    if (res.status === 401) {
+      btn.textContent = orig;
+      btn.disabled = false;
+      openKiteLoginModal(false);
+    }
   } catch {
     btn.textContent = orig;
     btn.disabled = false;
   }
 }
 
-els.historySyncBtn.addEventListener("click", () => triggerHistorySync("5d", els.historySyncBtn));
-els.historySync1mBtn.addEventListener("click", () => triggerHistorySync("1mo", els.historySync1mBtn));
+els.historySync1dBtn?.addEventListener("click", () => triggerHistorySync("1d", els.historySync1dBtn));
+els.historySyncBtn?.addEventListener("click", () => triggerHistorySync("5d", els.historySyncBtn));
+els.historySync1mBtn?.addEventListener("click", () => triggerHistorySync("1mo", els.historySync1mBtn));
+els.historySync100dBtn?.addEventListener("click", () => triggerHistorySync("100d", els.historySync100dBtn));
 els.bannerSync5dBtn?.addEventListener("click", () => triggerHistorySync("5d", els.bannerSync5dBtn));
 els.bannerSync1mBtn?.addEventListener("click", () => triggerHistorySync("1mo", els.bannerSync1mBtn));
+els.bannerLoginBtn?.addEventListener("click", () => openKiteLoginModal(true));
+
+els.kiteLoginBtn?.addEventListener("click", () => openKiteLoginModal(true));
+els.closeKiteLoginBtn?.addEventListener("click", closeKiteLoginModal);
+els.kiteLoginBackdrop?.addEventListener("click", closeKiteLoginModal);
+els.relaunchKiteLoginBtn?.addEventListener("click", () => openKiteLoginModal(true));
+els.checkKiteNowBtn?.addEventListener("click", () => checkKiteLogin({ autoStart: true, closeOnSuccess: true }));
+els.copyKiteCmdBtn?.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText("kite auth login");
+    els.copyKiteCmdBtn.textContent = "Copied!";
+    setTimeout(() => (els.copyKiteCmdBtn.textContent = "Copy"), 1500);
+  } catch {
+    els.copyKiteCmdBtn.textContent = "Copy manually";
+  }
+});
 
 els.alertsBtn.addEventListener("click", async () => {
   state.alertsEnabled = !state.alertsEnabled;
@@ -1572,29 +1701,40 @@ els.testAlertBtn?.addEventListener("click", async () => {
   await fetch("/api/alerts/test", { method: "POST" });
 });
 
-els.nsePollBtn.addEventListener("click", async () => {
-  els.nsePollBtn.disabled = true;
-  els.nsePollBtn.textContent = "Polling 500...";
+els.kitePollBtn?.addEventListener("click", async () => {
+  els.kitePollBtn.disabled = true;
+  els.kitePollBtn.textContent = "Quoting...";
   try {
-    const res = await fetch("/api/nse-mcp/poll", { method: "POST" });
+    const res = await fetch("/api/kite/poll", { method: "POST" });
     const data = await res.json();
-    if (data.status) renderNseMcpStatus(data.status);
-    await fetchState();
-  } catch (err) {
-    els.nseStatusBadge.textContent = "NSE MCP: Failed";
-    els.nseStatusBadge.className = "status-pill offline";
+    if (res.status === 401) {
+      openKiteLoginModal(false);
+    } else {
+      renderKiteStatus(data);
+      await fetchState();
+    }
+  } catch {
+    if (els.kiteStatusBadge) {
+      els.kiteStatusBadge.textContent = "Kite Quote: Err";
+      els.kiteStatusBadge.className = "status-pill offline";
+    }
   } finally {
-    els.nsePollBtn.disabled = false;
-    els.nsePollBtn.textContent = "Poll NSE 500";
+    els.kitePollBtn.disabled = false;
+    els.kitePollBtn.textContent = "Quote 500";
   }
 });
 
-els.nseAutoBtn.addEventListener("click", async () => {
-  const isRunning = state.data?.nseMcp?.running;
-  const endpoint = isRunning ? "/api/nse-mcp/stop" : "/api/nse-mcp/start";
+els.kiteStreamBtn?.addEventListener("click", async () => {
+  const isRunning = state.data?.kite?.streamer?.running;
+  const endpoint = isRunning ? "/api/kite/stop" : "/api/kite/start";
   const res = await fetch(endpoint, { method: "POST" });
   const data = await res.json();
-  if (data.status) renderNseMcpStatus(data.status);
+  if (res.status === 401) {
+    openKiteLoginModal(false);
+    return;
+  }
+  if (state.data) state.data.kite = data;
+  renderKiteStatus(data);
   await fetchState();
 });
 els.searchInput.addEventListener("input", () => {
@@ -2054,19 +2194,26 @@ function connectSSE() {
     els.sseStatus.className = "status-pill live";
   });
   es.addEventListener("update", () => {
-    els.historySyncBtn.disabled = false;
-    els.historySyncBtn.textContent = "Sync History (5D)";
-    els.historySync1mBtn.disabled = false;
-    els.historySync1mBtn.textContent = "Sync History (1M)";
+    resetSyncButtons();
     fetchState();
+  });
+  es.addEventListener("kite_status", (e) => {
+    try {
+      const k = JSON.parse(e.data);
+      if (state.data) state.data.kite = { ...(state.data.kite || {}), ...k };
+      renderKiteStatus(state.data?.kite || k);
+      renderEmptyDbBanner();
+    } catch {}
   });
   es.addEventListener("history_progress", (e) => {
     try {
       const p = JSON.parse(e.data);
       if (p.running) {
-        const label = `Sync ${p.completed}/${p.total}`;
-        if (p.range === "1mo") els.historySync1mBtn.textContent = label;
-        else els.historySyncBtn.textContent = label;
+        const label = `${p.completed}/${p.total}${p.etaSec ? ` (${p.etaSec}s)` : ""}`;
+        if (p.range === "1d" && els.historySync1dBtn) els.historySync1dBtn.textContent = label;
+        else if (p.range === "1mo" && els.historySync1mBtn) els.historySync1mBtn.textContent = label;
+        else if (p.range === "100d" && els.historySync100dBtn) els.historySync100dBtn.textContent = label;
+        else if (els.historySyncBtn) els.historySyncBtn.textContent = label;
         if (state.data) state.data.historySync = p;
         renderEmptyDbBanner();
         if (!state.data?.summary?.scannedCount || state.data.summary.scannedCount < 480) {
