@@ -120,6 +120,8 @@ const kiteStreamer = new KiteCliStreamer({
   onSessionChange: (st) => {
     if (st.needsLogin) {
       kiteSession = { ...kiteSession, loggedIn: false, needsLogin: true, error: st.lastError };
+    } else if (!st.running && st.lastError) {
+      refreshKiteSession({ live: true, autoStart: false }).catch(() => {});
     }
     broadcastEvent("kite_status", { session: kiteSession, streamer: st });
   },
@@ -1198,6 +1200,25 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 500, { error: err.message || "Internal server error" });
   }
 });
+
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") {
+    console.error(`Port ${PORT} is already in use by an older server process. Stop it first (e.g. pkill -f "node src/server.mjs") or run with a different PORT.`);
+  } else {
+    console.error("Server listen error:", err);
+  }
+  process.exit(1);
+});
+
+// Periodically detect daily Kite token expiry (tokens expire around 06:00 IST)
+let lastCheckedDay = getISTToday();
+setInterval(() => {
+  const today = getISTToday();
+  if (today !== lastCheckedDay) {
+    lastCheckedDay = today;
+    refreshKiteSession({ live: true, autoStart: false }).catch(() => {});
+  }
+}, 5 * 60 * 1000).unref();
 
 server.listen(PORT, HOST, () => {
   console.log(`MCFP FibSL Scanner (Kite CLI Only) listening at http://${HOST}:${PORT}`);

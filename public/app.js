@@ -1650,6 +1650,10 @@ async function triggerHistorySync(range, btn) {
       body: JSON.stringify({ range, async: true }),
     });
     if (res.status === 401) {
+      const data = await res.json().catch(() => ({}));
+      if (state.data && data.session) state.data.kite = data;
+      renderKiteStatus(data);
+      renderEmptyDbBanner();
       btn.textContent = orig;
       btn.disabled = false;
       openKiteLoginModal(false);
